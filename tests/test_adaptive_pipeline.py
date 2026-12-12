@@ -170,7 +170,8 @@ def test_pre_execution_failure_reports_stage_status_and_logs(
     failures = [
         event for event in events if event["message"] == "pipeline_candidate_failed"
     ]
-    assert [event["attempt"] for event in failures] == [1, 2, 3]
+    expected_attempts = [1, 2] if stage == "script_storage" else [1, 2, 3]
+    assert [event["attempt"] for event in failures] == expected_attempts
     assert all(event["stage"] == stage for event in failures)
     assert all(event["worker_requested"] is False for event in failures)
     assert "test-byok-key" not in str(events)
@@ -271,10 +272,12 @@ def test_worker_executes_without_inherited_secrets(
 
     monkeypatch.setenv("SANDBOX_WORKER", "true")
     monkeypatch.setenv("BYOK_ENCRYPTION_KEY", "do-not-inherit")
+    monkeypatch.setenv("OPENAI_API_KEY", "do-not-inherit")
     script = """\
 import os
 from pathlib import Path
 assert 'BYOK_ENCRYPTION_KEY' not in os.environ
+assert 'OPENAI_API_KEY' not in os.environ
 destination = Path(os.sys.argv[os.sys.argv.index('--output-folder') + 1])
 (destination / 'records.csv').write_text('record_id\\n1\\n')
 """
@@ -303,6 +306,10 @@ destination = Path(os.sys.argv[os.sys.argv.index('--output-folder') + 1])
     )
     assert failure.json()["passed"] is False
     assert failure.json()["failure_type"] == "KeyError"
+    assert failure.json()["failure_message"] == "'sensitive row'"
+    assert failure.json()["script_line"] == 1
+    assert failure.json()["execution_phase"] == "execution"
+    assert failure.json()["return_code"] == 1
 
 
 def test_three_candidate_previews_publish_transparently(
@@ -445,6 +452,69 @@ def test_three_candidate_previews_publish_transparently(
     )
 
 
+@pytest.mark.parametrize("failure", ["syntax", "runtime"])
+def test_identical_failed_drafts_stop_early_across_requests(
+    client: TestClient,
+    registered_client: dict,
+    client_with_schema: dict,
+    ingested_batch: dict,
+    mock_openai: None,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    import adaptive_pipeline
+    from dependencies import get_artifact_store
+    from sandbox_worker import CandidateResult
+
+    _enable_worker(monkeypatch)
+    spec_id = _approved_spec(
+        client, registered_client, client_with_schema, ingested_batch
+    )
+    script = "def broken(:\n" if failure == "syntax" else "pass\n"
+    model_calls = 0
+    worker_calls = 0
+
+    def propose(*_args: object, **_kwargs: object) -> dict:
+        nonlocal model_calls
+        model_calls += 1
+        return {"script": script}
+
+    def preview(*_args: object, **_kwargs: object) -> CandidateResult:
+        nonlocal worker_calls
+        worker_calls += 1
+        return CandidateResult(
+            passed=False,
+            failure_type="TypeError",
+            failure_message="'Expr' object is not subscriptable",
+            script_line=1,
+            execution_phase="execution",
+            return_code=1,
+        )
+
+    monkeypatch.setattr(adaptive_pipeline, "call_mapping_llm", propose)
+    monkeypatch.setattr(adaptive_pipeline, "_request_preview", preview)
+    response = client.post(f"/mapping-specs/{spec_id}/candidates")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "failed"
+    assert response.json()["attempt"] == 2
+    candidates = client.get(f"/mapping-specs/{spec_id}/candidates").json()
+    assert candidates[-1]["result"]["stop_reason"] == "duplicate_failure"
+    assert candidates[-1]["result"]["duplicate_of"] == candidates[0]["id"]
+    for candidate in candidates:
+        assert (
+            get_artifact_store().read_artifact(
+                uuid.UUID(candidate["id"]), "pipeline.py"
+            )
+            == script.encode()
+        )
+    for route in ("candidates", "execute"):
+        retry = client.post(f"/mapping-specs/{spec_id}/{route}")
+        assert retry.status_code == 422, retry.text
+        assert "same generated script failed identically" in retry.text
+    assert model_calls == 2
+    assert worker_calls == (0 if failure == "syntax" else 2)
+
+
 def test_candidate_budget_cannot_be_extended_after_three_failures(
     client: TestClient,
     registered_client: dict,
@@ -489,7 +559,7 @@ def test_candidate_budget_cannot_be_extended_after_three_failures(
     monkeypatch.setattr(
         adaptive_pipeline,
         "call_mapping_llm",
-        lambda *_args, **_kwargs: {"script": _SCRIPT},
+        lambda *_args, **_kwargs: {"script": f"{_SCRIPT}\n# revision {uuid.uuid4()}"},
     )
     executions = 0
 
@@ -532,7 +602,7 @@ def test_worker_unavailable_does_not_consume_the_budget(
     monkeypatch.setattr(
         adaptive_pipeline,
         "call_mapping_llm",
-        lambda *_args, **_kwargs: {"script": _SCRIPT},
+        lambda *_args, **_kwargs: {"script": f"{_SCRIPT}\n# revision {uuid.uuid4()}"},
     )
 
     def unreachable(*_args: object, **_kwargs: object) -> None:

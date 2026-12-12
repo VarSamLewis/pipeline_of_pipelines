@@ -183,10 +183,16 @@ The API is then available at `http://127.0.0.1:8000`. Visit
 
    **Script-only generation:** the model writes the complete Python pipeline;
    there is no structured transformation-plan compiler or plan-mode fallback.
-   Each revision receives the approved mapping, schema, previous code and a
-   sanitized failure category (never source rows or worker stderr). Python
-   syntax and size are checked before execution. Scripts are retained in blob
-   storage before preview; output validation and publication hashes still apply.
+   Each revision receives the approved mapping, schema, previous code and
+   sanitized repair feedback (never source rows or raw worker stderr). The main
+   app checks response size and Python syntax only; it does not execute generated
+   code or run lint/type-check gates. Rejected syntax drafts are retained in blob
+   storage, and repair feedback includes their line/column and nearby code.
+   Runtime execution happens only in the worker, which returns structured errors
+   and never calls an LLM. The main app handles all model calls. Identical scripts
+   with identical failures stop the loop early rather than spend a third attempt.
+   Output validation and publication hashes still apply; API-side quality checks
+   use fixed built-in operations, never evaluated Python expressions.
    Generated code is never executed in the API process: local execution also
    requires `CANDIDATE_WORKER_URL` pointing to a separately isolated worker.
 

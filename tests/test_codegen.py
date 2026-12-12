@@ -147,7 +147,10 @@ def test_execution_requires_worker_before_reading_code(
         )
 
 
-@pytest.mark.parametrize("failure", ["execution", "validation"])
+@pytest.mark.parametrize(
+    "failure",
+    ["execution", "validation", "syntax", "syntax_repeat", "execution_repeat"],
+)
 def test_candidate_revises_script_and_retains_attempts(
     monkeypatch: pytest.MonkeyPatch,
     failure: str,
@@ -207,6 +210,7 @@ def test_candidate_revises_script_and_retains_attempts(
         adaptive, "get_organization_provider_base_url", lambda *_: "url"
     )
     monkeypatch.setattr(adaptive, "_reserve_attempt", lambda _: next(attempts))
+    monkeypatch.setattr(adaptive, "get_candidates", lambda _: [])
     monkeypatch.setattr(adaptive, "_save_candidate", lambda *_, **__: None)
     artifacts = {}
     monkeypatch.setattr(
@@ -224,6 +228,12 @@ def test_candidate_revises_script_and_retains_attempts(
 
     def propose(messages, **_):
         prompts.append(messages)
+        if failure == "syntax_repeat":
+            return {"script": "# revision 1\ndef broken(:\n    pass\n"}
+        if failure == "execution_repeat":
+            return {"script": "# revision 1\npass\n"}
+        if failure == "syntax" and len(prompts) == 1:
+            return {"script": "# revision 1\ndef broken(:\n    pass\n"}
         return {"script": f"# revision {len(prompts)}\npass\n"}
 
     monkeypatch.setattr(adaptive, "call_mapping_llm", propose)
@@ -234,8 +244,16 @@ def test_candidate_revises_script_and_retains_attempts(
         },
     )
     failed = (
-        CandidateResult(passed=False, failure_type="TypeError", error="private row")
-        if failure == "execution"
+        CandidateResult(
+            passed=False,
+            failure_type="TypeError",
+            error="private row",
+            failure_message="'Expr' object is not subscriptable",
+            script_line=2,
+            execution_phase="execution",
+            return_code=1,
+        )
+        if failure in {"execution", "execution_repeat"}
         else CandidateResult(
             passed=True,
             outputs={
@@ -243,20 +261,61 @@ def test_candidate_revises_script_and_retains_attempts(
             },
         )
     )
-    previews = iter([failed, passed])
-    monkeypatch.setattr(adaptive, "_request_preview", lambda *_: next(previews))
+    previews = iter(
+        [failed, failed]
+        if failure == "execution_repeat"
+        else [passed]
+        if failure == "syntax"
+        else [failed, passed]
+    )
+    worker_requests = []
+
+    def preview(script, *_):
+        worker_requests.append(script)
+        return next(previews)
+
+    monkeypatch.setattr(adaptive, "_request_preview", preview)
 
     result = adaptive.prepare_candidate(spec_id)
-    assert result.status == "passed"
+    repeated = failure.endswith("_repeat")
+    assert result.status == ("failed" if repeated else "passed")
     assert result.mode == "script"
     assert result.plan == mapping
     assert candidates[0].status == "failed"
-    assert candidates[0].result["stage"] == (
-        "worker_execution" if failure == "execution" else "output_validation"
-    )
+    expected_stages = {
+        "execution": "worker_execution",
+        "validation": "output_validation",
+        "syntax": "script_validation",
+        "syntax_repeat": "script_validation",
+        "execution_repeat": "worker_execution",
+    }
+    assert candidates[0].result["stage"] == expected_stages[failure]
     assert "# revision 1" in prompts[1][1]["content"]
     assert "private row" not in str(prompts)
-    feedback = "TypeError" if failure == "execution" else "records.id.not_null"
+    expected_feedback = {
+        "execution": "TypeError",
+        "validation": "records.id.not_null",
+        "syntax": "line 2, column 12",
+        "syntax_repeat": "line 2, column 12",
+        "execution_repeat": "TypeError",
+    }
+    feedback = expected_feedback[failure]
     assert feedback in prompts[1][1]["content"]
+    if failure in {"execution", "execution_repeat"}:
+        assert "'Expr' object is not subscriptable" in prompts[1][1]["content"]
+        assert '"line": 2' in prompts[1][1]["content"]
+        assert '"phase": "execution"' in prompts[1][1]["content"]
+    if failure in {"syntax", "syntax_repeat"}:
+        assert "2: def broken(:" in prompts[1][1]["content"]
+        assert candidates[0].result["syntax_error"]["line"] == 2
+        assert candidates[0].script == "# revision 1\ndef broken(:\n    pass\n"
+    if repeated:
+        assert len(prompts) == 2
+        assert result.result["stop_reason"] == "duplicate_failure"
+        assert result.result["duplicate_of"] == str(candidates[0].id)
+    if failure == "syntax_repeat":
+        assert worker_requests == []
+    elif failure == "syntax":
+        assert len(worker_requests) == 1
     for candidate in candidates:
         assert artifacts[candidate.id, "pipeline.py"] == candidate.script.encode()

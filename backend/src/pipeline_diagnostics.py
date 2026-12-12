@@ -5,7 +5,10 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from sandbox_worker import CandidateResult
 
 LOGGER = logging.getLogger("pipeline.execution")
 if not LOGGER.handlers:
@@ -48,6 +51,83 @@ def safe_error_text(message: str, secret: str | None = None) -> str:
     return message[:2000]
 
 
+def _code_excerpt(script: str, line_number: int, secret: str | None) -> str:
+    lines = script.splitlines()
+    start = max(0, line_number - 3)
+    stop = min(len(lines), line_number + 2)
+    return "\n".join(
+        f"{index + 1}: {safe_error_text(lines[index], secret)[:240]}"
+        for index in range(start, stop)
+    )
+
+
+def syntax_error_feedback(
+    error: SyntaxError,
+    script: str,
+    secret: str | None = None,
+) -> str:
+    """Give the model a bounded excerpt of its own code to repair, not runtime data."""
+    location = f"line {error.lineno}, column {error.offset}"
+    excerpt = _code_excerpt(script, error.lineno or 1, secret)
+    return (
+        f"SyntaxError: {safe_error_text(error.msg, secret)} at {location}.\n"
+        f"Previous generated code near the error:\n{excerpt}\n"
+        "Correct this syntax error and return the complete Python script."
+    )
+
+
+def safe_worker_error(result: CandidateResult) -> dict[str, Any]:
+    """Forward locations and known-safe messages, not arbitrary runtime/source text."""
+    failure_type = result.failure_type or "ProcessError"
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,79}", failure_type):
+        failure_type = "ProcessError"
+    message = "Runtime error details are retained for authorized review."
+    if failure_type == "TypeError" and re.fullmatch(
+        r"'(?:Expr|DataFrame|Series|LazyFrame|str|int|float|list|dict|"
+        r"NoneType|bool|tuple)' "
+        r"object is not (?:subscriptable|callable|iterable)",
+        result.failure_message or "",
+    ):
+        message = result.failure_message or message
+    elif failure_type == "ColumnNotFoundError":
+        message = (
+            "A referenced column was not found; "
+            "check the catalog and column references."
+        )
+    elif failure_type in {"SchemaError", "InvalidOperationError"}:
+        message = "An operation does not match the data schema; check types and casts."
+    elif failure_type == "TimeoutError":
+        message = "The generated script exceeded its execution time limit."
+    elif failure_type == "MissingOutputError":
+        message = "The generated script produced no CSV output."
+    elif failure_type == "OutputLimitError":
+        message = "The generated script exceeded the output size limit."
+    return {
+        "type": failure_type,
+        "phase": result.execution_phase,
+        "line": result.script_line,
+        "return_code": result.return_code,
+        "message": message,
+    }
+
+
+def runtime_error_feedback(
+    result: CandidateResult,
+    script: str,
+    secret: str | None = None,
+) -> str:
+    """Main-app repair guidance derived from safe worker fields and its own draft."""
+    details = safe_worker_error(result)
+    feedback = "Worker runtime diagnostic: " + json.dumps(details)
+    if result.script_line:
+        feedback += "\nPrevious generated code near the error:\n" + _code_excerpt(
+            script,
+            result.script_line,
+            secret,
+        )
+    return feedback
+
+
 def failure_details(
     stage: str, exc: Exception, secret: str | None = None
 ) -> dict[str, Any]:
@@ -73,7 +153,7 @@ def failure_details(
         error = f"Could not record candidate result ({failure_type})."
     else:
         error = safe_error_text(str(exc), secret)
-    return {
+    details: dict[str, Any] = {
         "stage": stage,
         "stage_description": description,
         "error_type": failure_type,
@@ -87,6 +167,23 @@ def failure_details(
             "candidate_recording",
         },
     }
+    if stage == "script_validation" and isinstance(exc, SyntaxError):
+        details["syntax_error"] = {
+            "line": exc.lineno,
+            "column": exc.offset,
+            "end_line": exc.end_lineno,
+            "end_column": exc.end_offset,
+            "reason": safe_error_text(exc.msg, secret),
+        }
+    worker_result = getattr(exc, "worker_result", None)
+    if stage == "worker_execution" and worker_result is not None:
+        details["worker_error"] = safe_worker_error(worker_result)
+        details["diagnostic"] += (
+            f" Phase: {worker_result.execution_phase or 'unknown'}, "
+            f"script line: {worker_result.script_line or 'unknown'}. "
+            f"{details['worker_error']['message']}"
+        )
+    return details
 
 
 def log_failure(event: str, **fields: Any) -> None:
@@ -101,10 +198,18 @@ def candidate_execution_error(candidate: Any) -> PipelineExecutionError:
     result = candidate.result
     stage = result.get("stage")
     description = result.get("stage_description", "an unrecorded stage (older attempt)")
-    message = (
-        f"Pipeline preparation stopped after {candidate.attempt} attempts. "
-        f"Last failure occurred while {description}. "
-    )
+    if result.get("stop_reason") == "duplicate_failure":
+        message = (
+            f"Pipeline repair stopped after {candidate.attempt} generation attempts: "
+            "the same generated script failed identically again. "
+            "No further automatic retries will be made. "
+        )
+    else:
+        message = (
+            f"Pipeline preparation stopped after {candidate.attempt} "
+            "generation attempts. "
+        )
+    message += f"Last failure occurred while {description}. "
     if stage in {"model_generation", "script_validation", "script_storage"}:
         message += "This attempt failed before any script reached the worker. "
     if stage in {"script_storage", "artifact_storage"}:

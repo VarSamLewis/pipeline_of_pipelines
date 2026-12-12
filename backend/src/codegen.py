@@ -105,8 +105,8 @@ def pipeline_generation_messages(
     ]
 
 
-def validate_script_proposal(proposal: dict[str, Any]) -> str:
-    """Check the script envelope and Python syntax; never execute it here."""
+def script_from_proposal(proposal: dict[str, Any]) -> str:
+    """Check the response envelope and size before retaining a model draft."""
     if proposal.get("mode", "script") != "script":
         raise ValueError("Only complete Python script proposals are supported")
     script = proposal.get("script")
@@ -114,6 +114,12 @@ def validate_script_proposal(proposal: dict[str, Any]) -> str:
         raise ValueError("Script proposal has no Python code")
     if len(script.encode()) > MAX_SCRIPT_BYTES:
         raise ValueError("Candidate script is too large")
+    return script
+
+
+def validate_script_proposal(proposal: dict[str, Any]) -> str:
+    """Check the script envelope and Python syntax; never execute it here."""
+    script = script_from_proposal(proposal)
     compile(script, "pipeline.py", "exec")
     return script
 
