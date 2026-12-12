@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -185,6 +186,69 @@ def mock_openai(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(db_ops, "get_embedding", fake_embedding)
     monkeypatch.setattr(mapping, "call_mapping_llm", fake_call_llm)
+
+
+@pytest.fixture
+def isolated_pipeline(
+    monkeypatch: pytest.MonkeyPatch,
+    registered_client: dict,
+    mock_openai: None,
+) -> str:
+    """Mock the model and worker transport, but execute real Python and CSV I/O."""
+    import adaptive_pipeline
+    from byok import save_organization_api_key
+    from config import get_settings
+    from routers import api
+    from sandbox_worker import CandidateRequest, _execute
+
+    settings = replace(get_settings(), candidate_worker_url="http://127.0.0.1:8001")
+    monkeypatch.setattr(adaptive_pipeline, "get_settings", lambda: settings)
+    monkeypatch.setattr(api, "get_settings", lambda: settings)
+    monkeypatch.setenv("SANDBOX_WORKER", "true")
+    with get_session() as session:
+        save_organization_api_key(
+            session,
+            uuid.UUID(registered_client["organization_id"]),
+            "test-byok-key",
+            "https://api.openai.com/v1",
+        )
+
+    script = """\
+import argparse
+import json
+from pathlib import Path
+import polars as pl
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--source-folder', type=Path)
+parser.add_argument('--output-folder', type=Path)
+args = parser.parse_args()
+mapping = json.loads(Path(__file__).with_name('mapping.json').read_text())
+frame = pl.read_csv(next(args.source_folder.glob('*_data.csv'))).rename(
+    {'id': 'record_id', 'name': 'full_name'}
+)
+for table in mapping['target_schema_json']['tables']:
+    frame.select([column['name'] for column in table['columns']]).write_csv(
+        args.output_folder / (table['name'] + '.csv')
+    )
+"""
+    monkeypatch.setattr(
+        adaptive_pipeline,
+        "call_mapping_llm",
+        lambda *_, **__: {"script": script},
+    )
+    monkeypatch.setattr(
+        adaptive_pipeline,
+        "_request_preview",
+        lambda script, mapping, sources: _execute(
+            CandidateRequest(
+                script=script,
+                mapping=mapping,
+                sources=sources,
+            )
+        ),
+    )
+    return script
 
 
 @pytest.fixture

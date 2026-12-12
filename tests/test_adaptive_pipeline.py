@@ -279,7 +279,8 @@ def test_three_candidate_previews_publish_transparently(
         "failed",
         "passed",
     ]
-    assert "def build_target_tables" in candidates[2]["script"]
+    assert candidates[2]["mode"] == "script"
+    assert candidates[2]["script"] == _SCRIPT
     assert client.post(f"/mapping-specs/{spec_id}/candidates").status_code == 422
     assert calls == 3
 
@@ -287,6 +288,7 @@ def test_three_candidate_previews_publish_transparently(
 
     store = get_artifact_store()
     candidate_id = uuid.UUID(response.json()["id"])
+    assert store.read_artifact(candidate_id, "pipeline.py") == _SCRIPT.encode()
     source_name = candidates[2]["result"]["source_snapshots"][0]
     saved_source = store.read_artifact(candidate_id, f"source_{source_name}")
     store.write_artifact(candidate_id, f"source_{source_name}", b"changed")

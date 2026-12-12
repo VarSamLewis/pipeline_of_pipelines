@@ -94,7 +94,7 @@ from file_ops import (
     detect_file_type,
     store_raw_upload,
 )
-from models import PipelineOutputFolder, TargetSchema
+from models import TargetSchema
 from pydantic import ValidationError
 from repositories.clients import (
     create_client,
@@ -107,7 +107,6 @@ from starlette.datastructures import URL
 from workflow import (
     approve_mapping,
     approve_result,
-    create_output_folder,
     execute_approved_mapping,
     generate_artifacts,
     get_generated_artifact_filename,
@@ -1614,14 +1613,15 @@ def generate_output_folder_endpoint(
     spec_id: uuid.UUID,
     payload: dict[str, Any] | None = None,
     user: Any = Depends(require_role("approver")),
-) -> PipelineOutputFolder:
-    """Generate the complete client deliverable folder."""
+) -> None:
+    """Direct legacy execution requests to the worker-backed run endpoint."""
     payload = payload or {}
     if "output_folder" in payload:
         raise HTTPException(422, "output_folder is server managed")
-    if get_settings().candidate_worker_url:
-        raise HTTPException(409, "Review an isolated candidate before publishing")
-    return create_output_folder(spec_id)
+    raise HTTPException(
+        409,
+        f"Use POST /mapping-specs/{spec_id}/execute for worker-backed execution",
+    )
 
 
 @app.get(

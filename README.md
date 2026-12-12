@@ -143,25 +143,29 @@ The API is then available at `http://127.0.0.1:8000`. Visit
      -d '{"reviewer": "data-guardian"}'
    ```
 
-5. **Generate the deliverable folder**
+5. **Execute the approved mapping in the isolated worker**
 
    ```bash
-   curl -X POST "http://127.0.0.1:8000/mapping-specs/<spec-id>/output-folder"
+   curl -X POST "http://127.0.0.1:8000/mapping-specs/<spec-id>/execute"
    ```
 
-   This produces exactly three files:
+   This publishes descriptively named pipeline and mapping artifacts, plus one
+   CSV per target table. The download routes below provide stable aliases:
 
    - `pipeline.py` — standalone Polars transformation script
    - `mapping.json` — human- and machine-readable mapping spec
-   - `results.csv` — transformed output
+   - `results.csv` — transformed output for a single target table
+
+   The legacy `POST /mapping-specs/<spec-id>/output-folder` route returns HTTP
+   409 with instructions to use `/execute`; it no longer executes pipelines.
 
    Retrieve them at:
 
    ```bash
    curl http://127.0.0.1:8000/output-folders/<spec-id>/pipeline.py
    curl http://127.0.0.1:8000/output-folders/<spec-id>/mapping.json
-    curl http://127.0.0.1:8000/output-folders/<spec-id>/results.csv
-    ```
+   curl http://127.0.0.1:8000/output-folders/<spec-id>/results.csv
+   ```
 
    **Deployed reviewable execution:** Terraform configures a separate Cloud Run
    candidate worker with no app secrets, no project permissions, denied outbound
