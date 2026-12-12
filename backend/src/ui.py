@@ -921,7 +921,7 @@ def results_confirm(
         "partials/success.html",
         {
             **_user_context(request, user),
-            "message": "Results confirmed. The output folder is ready.",
+            "message": "Results accepted. The output folder is ready.",
             "redirect": "/upload",
         },
     )

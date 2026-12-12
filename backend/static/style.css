@@ -214,6 +214,10 @@ label.source-choice:hover { border-color: var(--primary); background: #f3f7ff; }
 .mapping-summary .btn { width: 100%; justify-content: center; }
 .mapping-summary .btn:disabled { cursor: not-allowed; opacity: 0.55; }
 .mapping-action-status { margin: 0.65rem 0; }
+.workflow-progress { flex-wrap: wrap; }
+.workflow-progress .workflow-current { color: var(--primary); font-weight: 700; }
+.workflow-progress .workflow-current span { background: var(--primary); color: white; }
+.workflow-progress .workflow-complete span { background: #e5f6ea; color: #126b35; }
 .mapping-view-header { align-items: flex-start; display: flex; gap: 1rem; justify-content: space-between; margin-bottom: 1rem; }
 .mapping-view-header h2 { margin-bottom: 0.25rem; }
 .mapping-view-header p { margin: 0; }

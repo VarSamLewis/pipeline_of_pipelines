@@ -8,6 +8,7 @@
     <p class="eyebrow">Local UI preview</p>
     <h1>Review mapping</h1>
     <p class="muted">This page uses sample data only. No files were parsed and no provider or LLM request was made.</p>
+    {% with workflow_step=2 %}{% include "partials/workflow_progress.html" %}{% endwith %}
   </header>
 
   <div class="mapping-layout">
@@ -122,7 +123,8 @@
       <p class="muted">Use this screen to develop and test the mapping-review layout. Production review runs after source parsing and mapping proposal.</p>
       <button id="rerun-mapping-button" class="btn btn-primary" type="button" onclick="rerunMappingWithFeedback()">Rerun mapping with feedback</button>
       <p id="rerun-mapping-status" class="muted mapping-action-status" aria-live="polite"></p>
-      <a class="btn btn-primary" href="/results/preview">Run mapping</a>
+      <a class="btn btn-primary" href="/results/preview">Approve mapping and run</a>
+      <p class="muted">Preview only: opens sample results without approving or executing a real mapping.</p>
       <a class="btn" href="/mapping">Create another mapping</a>
     </aside>
   </div>

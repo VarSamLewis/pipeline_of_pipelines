@@ -1,0 +1,7 @@
+<div role="navigation" aria-label="Mapping workflow">
+  <ol class="workflow-steps workflow-progress">
+    {% for label in ['Upload', 'Review mapping', 'Run', 'Review results', 'Accepted'] %}
+    <li{% if loop.index == workflow_step %} aria-current="step" class="workflow-current"{% elif loop.index < workflow_step %} class="workflow-complete"{% endif %}><span>{{ loop.index }}</span>{{ label }}</li>
+    {% endfor %}
+  </ol>
+</div>

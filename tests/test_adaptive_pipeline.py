@@ -59,7 +59,7 @@ def _approved_spec(
     )
     mapping_page = client.get(f"/mapping/{spec_id}")
     assert mapping_page.status_code == 200, mapping_page.text
-    assert "Run mapping" in mapping_page.text
+    assert "Approve mapping and run" in mapping_page.text
     assert "Prepare candidate" not in mapping_page.text
     return spec_id
 
