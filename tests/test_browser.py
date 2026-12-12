@@ -41,7 +41,9 @@ def live_app() -> Iterator[str]:
 
 
 def test_browser_uploads_two_schemas_and_reviews_each_mapping(
-    live_app: str, mock_openai: None
+    live_app: str,
+    mock_openai: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app import app
     from playwright.sync_api import expect, sync_playwright
@@ -136,6 +138,24 @@ def test_browser_uploads_two_schemas_and_reviews_each_mapping(
                 expect(
                     page.get_by_role("heading", name="Proposed fields")
                 ).to_be_visible()
+            import ui
+            from pipeline_diagnostics import PipelineExecutionError
+
+            def fail(*_args: object, **_kwargs: object) -> None:
+                raise PipelineExecutionError(
+                    "Script storage failed before execution. Check storage access.",
+                    503,
+                )
+
+            monkeypatch.setattr(ui, "execute_candidate", fail)
+            with page.expect_response(
+                lambda response: response.url.endswith("/confirm")
+            ) as failed:
+                page.get_by_role("button", name="Approve mapping and run").click()
+            assert failed.value.status == 503
+            expect(page.locator("#mapping-result")).to_contain_text(
+                "Script storage failed before execution"
+            )
             page.goto(f"{live_app}/clients/{client_id}/files")
             assert "data.csv" in page.locator("body").inner_text()
             assert "Uploaded" in page.locator("body").inner_text()

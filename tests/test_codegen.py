@@ -251,6 +251,9 @@ def test_candidate_revises_script_and_retains_attempts(
     assert result.mode == "script"
     assert result.plan == mapping
     assert candidates[0].status == "failed"
+    assert candidates[0].result["stage"] == (
+        "worker_execution" if failure == "execution" else "output_validation"
+    )
     assert "# revision 1" in prompts[1][1]["content"]
     assert "private row" not in str(prompts)
     feedback = "TypeError" if failure == "execution" else "records.id.not_null"

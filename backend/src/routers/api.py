@@ -95,6 +95,7 @@ from file_ops import (
     store_raw_upload,
 )
 from models import TargetSchema
+from pipeline_diagnostics import PipelineExecutionError
 from pydantic import ValidationError
 from repositories.clients import (
     create_client,
@@ -107,7 +108,6 @@ from starlette.datastructures import URL
 from workflow import (
     approve_mapping,
     approve_result,
-    execute_approved_mapping,
     generate_artifacts,
     get_generated_artifact_filename,
     get_mapping_review,
@@ -1727,33 +1727,34 @@ def execute_pipeline(
     if "output_folder" in payload:
         raise HTTPException(422, "output_folder is server managed")
     try:
-        if get_settings().candidate_worker_url:
-            run_id = execute_candidate(spec_id, str(user.id))
-            candidate = next(
-                item
-                for item in get_candidates(spec_id)
-                if item.result.get("publishing_run_id") == str(run_id)
-            )
-            output_names = candidate.result.get("outputs", [])
-            return {
-                "execution_run_id": str(run_id),
-                "spec_id": str(spec_id),
-                "target_environment": payload.get("target_environment", "local"),
-                "csv_paths": {
-                    Path(name).stem: str(get_artifact_store().folder(spec_id) / name)
-                    for name in output_names
-                },
-            }
-        return execute_approved_mapping(
-            spec_id,
-            target_environment=payload.get("target_environment", "local"),
+        run_id = execute_candidate(spec_id, str(user.id))
+        candidate = next(
+            item
+            for item in get_candidates(spec_id)
+            if item.result.get("publishing_run_id") == str(run_id)
         )
+        output_names = candidate.result.get("outputs", [])
+        return {
+            "execution_run_id": str(run_id),
+            "spec_id": str(spec_id),
+            "target_environment": payload.get("target_environment", "local"),
+            "csv_paths": {
+                Path(name).stem: str(get_artifact_store().folder(spec_id) / name)
+                for name in output_names
+            },
+        }
+    except PipelineExecutionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except WorkerUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except (CandidateSupersededError, RuntimeError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except CandidateSupersededError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=500, detail="Pipeline request failed; review server diagnostics"
+        ) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.post(

@@ -19,7 +19,11 @@ from typing import Any
 
 import polars as pl
 from access_control import require_execution_run_access, require_mapping_spec_access
-from adaptive_pipeline import execute_candidate
+from adaptive_pipeline import (
+    CandidateSupersededError,
+    WorkerUnavailableError,
+    execute_candidate,
+)
 from auth_service import require_client_membership, require_role, require_ui_auth
 from config import get_settings
 from db_ops import get_session
@@ -54,10 +58,10 @@ from google_drive import (
 from google_drive import (
     new_state as new_google_state,
 )
+from pipeline_diagnostics import PipelineExecutionError, log_failure, safe_error_text
 from workflow import (
     PartialProposalError,
     approve_mapping,
-    approve_mapping_and_execute,
     approve_result,
     create_organization,
     get_client_file_library,
@@ -729,16 +733,41 @@ def mapping_confirm(
 ) -> Any:
     """Approve the reviewed mapping and produce its target-schema output."""
     try:
-        if get_settings().candidate_worker_url:
-            approve_mapping(spec_id, reviewer=str(user.id))
-            run_id = execute_candidate(spec_id, str(user.id))
+        approve_mapping(spec_id, reviewer=str(user.id))
+        run_id = execute_candidate(spec_id, str(user.id))
+    except Exception as exc:
+        if isinstance(exc, PipelineExecutionError):
+            status_code = exc.status_code
+        elif isinstance(exc, WorkerUnavailableError):
+            status_code = 503
+        elif isinstance(exc, CandidateSupersededError):
+            status_code = 409
+        elif isinstance(exc, ValueError):
+            status_code = 422
         else:
-            run_id = approve_mapping_and_execute(spec_id)
-    except (RuntimeError, ValueError) as exc:
+            status_code = 500
+        message = (
+            safe_error_text(str(exc))
+            if isinstance(
+                exc, (ValueError, WorkerUnavailableError, CandidateSupersededError)
+            )
+            else "Pipeline request failed unexpectedly. Review the server diagnostics "
+            f"for mapping {spec_id} before retrying."
+        )
+        log_failure(
+            "pipeline_request_failed",
+            mapping_spec_id=spec_id,
+            request_id=getattr(request.state, "request_id", None),
+            http_status=status_code,
+            error_type=type(exc).__name__,
+            diagnostic=message,
+        )
         return templates.TemplateResponse(
             request,
             "partials/error.html",
-            {**_user_context(request, user), "message": str(exc)},
+            {**_user_context(request, user), "message": message},
+            status_code=status_code,
+            headers={"X-Pipeline-Error": "true"},
         )
     return _htmx_redirect(request, f"/results/{run_id}")
 

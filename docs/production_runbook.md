@@ -113,6 +113,46 @@ Then complete this browser smoke test:
    and confirm its `pipeline.py`, `mapping.json`, and `results.csv` objects are
    present under `output-folders/<spec-id>/` in GCS.
 
+## Diagnosing failed pipeline attempts
+
+Execution errors identify the failed stage rather than assuming the model is too
+weak or the output is invalid. HTML confirmation and JSON execution endpoints
+return real failure statuses; HTMX still displays the server's error fragment.
+
+| Status | Meaning |
+| --- | --- |
+| 422 | Invalid generated script or failed output checks |
+| 409 | Conflicting or superseded candidate state |
+| 502 | Model-provider call or response decoding failed |
+| 503 | Missing/unavailable worker or artifact-storage failure |
+| 504 | Model-provider timeout |
+| 500 | Unexpected application or candidate-recording failure |
+
+Search Cloud Logging using the mapping reference shown in the error:
+
+```bash
+gcloud logging read \
+  'resource.type="cloud_run_revision" AND jsonPayload.message="pipeline_candidate_failed" AND jsonPayload.mapping_spec_id="<mapping-id>"' \
+  --project=<project-id> --freshness=1h --limit=20 --format=json
+```
+
+Each attempt logs its candidate ID, attempt number, stage, error type, sanitized
+diagnostic, intended HTTP status and whether worker dispatch was reached. A
+`model_generation`, `script_validation` or `script_storage` failure happens
+before any generated script reaches the worker. Provider/storage configuration
+errors should be investigated before changing models.
+
+`pipeline_worker_unavailable` records transport errors without consuming the
+attempt budget. `pipeline_request_failed` links UI failures to the request ID;
+request-audit logs now contain the actual non-200 status.
+
+Logs redact credentials and exclude raw worker stderr and CSV rows. Authorized
+reviewers can inspect retained details using
+`GET /mapping-specs/<mapping-id>/candidates`. Older attempts have no stage
+metadata: do not guess their failure stage. Once a mapping's three attempts are
+exhausted, create a new mapping version to generate fresh diagnostics; deploying
+this change does not reset the budget or retroactively log previous exceptions.
+
 ## Rollback
 
 1. Set `container_image` to the preceding immutable Artifact Registry tag.

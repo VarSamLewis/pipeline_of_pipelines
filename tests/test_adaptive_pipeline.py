@@ -101,6 +101,119 @@ def test_only_complete_scripts_are_accepted() -> None:
     assert validate_script_proposal({"script": _SCRIPT}) == _SCRIPT
 
 
+@pytest.mark.parametrize("route", ["/mapping/{}/confirm", "/mapping-specs/{}/execute"])
+@pytest.mark.parametrize(
+    "stage, status, diagnostic",
+    [
+        ("model_generation", 502, "Provider rejected request"),
+        ("script_validation", 422, "Script proposal has no Python code"),
+        ("script_storage", 503, "Blob storage denied"),
+    ],
+)
+def test_pre_execution_failure_reports_stage_status_and_logs(
+    client: TestClient,
+    registered_client: dict,
+    client_with_schema: dict,
+    ingested_batch: dict,
+    mock_openai: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    route: str,
+    stage: str,
+    status: int,
+    diagnostic: str,
+) -> None:
+    import json
+
+    import adaptive_pipeline
+    from pipeline_diagnostics import LOGGER
+
+    _enable_worker(monkeypatch)
+    spec_id = _approved_spec(
+        client, registered_client, client_with_schema, ingested_batch
+    )
+    monkeypatch.setattr(LOGGER, "handlers", [caplog.handler])
+
+    def propose(*_args: object, **_kwargs: object) -> dict:
+        if stage == "model_generation":
+            raise RuntimeError("Provider rejected request for test-byok-key")
+        return {} if stage == "script_validation" else {"script": _SCRIPT}
+
+    def storage_denied(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError("Blob storage denied")
+
+    def no_worker(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("No generated script should reach the worker")
+
+    monkeypatch.setattr(adaptive_pipeline, "call_mapping_llm", propose)
+    if stage == "script_storage":
+        from types import SimpleNamespace
+
+        monkeypatch.setattr(
+            adaptive_pipeline,
+            "get_artifact_store",
+            lambda: SimpleNamespace(write_artifact=storage_denied),
+        )
+    monkeypatch.setattr(adaptive_pipeline, "_request_preview", no_worker)
+    response = client.post(route.format(spec_id), headers={"HX-Request": "true"})
+    assert response.status_code == status, response.text
+    assert "before any script reached the worker" in response.text
+    assert diagnostic in response.text
+    assert "test-byok-key" not in response.text
+    if route.startswith("/mapping/"):
+        assert response.headers["X-Pipeline-Error"] == "true"
+    events = [
+        json.loads(record.message)
+        for record in caplog.records
+        if record.name == "pipeline.execution"
+    ]
+    failures = [
+        event for event in events if event["message"] == "pipeline_candidate_failed"
+    ]
+    assert [event["attempt"] for event in failures] == [1, 2, 3]
+    assert all(event["stage"] == stage for event in failures)
+    assert all(event["worker_requested"] is False for event in failures)
+    assert "test-byok-key" not in str(events)
+    # A repeated click reports the retained failure without consuming new attempts.
+    repeated = client.post(route.format(spec_id))
+    assert repeated.status_code == status
+    assert "before any script reached the worker" in repeated.text
+
+
+@pytest.mark.parametrize("status", [422, 500, 502, 503, 504])
+def test_mapping_error_http_status_is_preserved_in_audit_logs(
+    client: TestClient,
+    registered_client: dict,
+    client_with_schema: dict,
+    ingested_batch: dict,
+    mock_openai: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+) -> None:
+    import json
+
+    import ui
+    from pipeline_diagnostics import PipelineExecutionError
+    from request_audit import REQUEST_AUDIT_LOGGER
+
+    spec_id = _approved_spec(
+        client, registered_client, client_with_schema, ingested_batch
+    )
+    monkeypatch.setattr(REQUEST_AUDIT_LOGGER, "handlers", [caplog.handler])
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise PipelineExecutionError("Actionable pipeline failure", status)
+
+    monkeypatch.setattr(ui, "execute_candidate", fail)
+    response = client.post(f"/mapping/{spec_id}/confirm")
+    assert response.status_code == status
+    assert response.headers["X-Pipeline-Error"] == "true"
+    assert "Actionable pipeline failure" in response.text
+    audit = json.loads(caplog.records[-1].message)
+    assert audit["status_code"] == status
+
+
 def test_worker_rejects_unconfigured_and_unsafe_sources(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
