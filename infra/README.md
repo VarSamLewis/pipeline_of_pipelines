@@ -72,16 +72,36 @@ value overridden by the workflow.
 
 ## Candidate worker network permissions
 
-The optional candidate worker runs model-authored transformation code in a
+The candidate worker runs model-authored transformation code in a
 separate Cloud Run service. It uses Direct VPC egress and a targeted firewall
 rule which denies all outbound traffic. The denial prevents a candidate script
 from sending source data to arbitrary network endpoints; the worker has no app
 secrets, Cloud SQL mount, or project IAM roles.
 
 Terraform creates these resources even while `candidate_worker_enabled =
-false`; that flag only controls whether the API sends execution requests to the
-worker. The worker has `min_instance_count = 0`, so it has no idle Cloud Run
-instance cost.
+false`; that flag controls whether the API receives `CANDIDATE_WORKER_URL`.
+Script-only pipeline execution requires this URL: there is no API-process
+execution fallback. Development explicitly enables the flag in
+`environments/dev.tfvars`. Production retains the disabled default until its
+isolation controls are verified and an operator explicitly enables it. The
+deployment smoke check rejects an API whose `/capabilities` response reports
+`candidate_review: false`, even if `/health` succeeds.
+
+Before using real client data, verify the deployed worker has:
+
+- The dedicated candidate service account, with no project IAM roles.
+- No application secrets or Cloud SQL mounts.
+- Direct VPC egress set to `ALL_TRAFFIC`, the candidate network tag and the
+  matching deny-all outbound firewall rule; test blocked outbound access using
+  synthetic data in the non-production deployment.
+- Authenticated invocation only, with the API service account allowed to invoke.
+- One request per instance and container termination after execution; test
+  response delivery and a subsequent request against synthetic inputs.
+
+The smoke check verifies API wiring and rejection of anonymous worker requests;
+it does not prove outbound isolation or one-shot container behavior. Those live
+checks must still be completed before real data is processed. The worker has
+`min_instance_count = 0`, so it has no idle Cloud Run instance cost.
 
 Creating and maintaining the targeted denial rule requires these Compute API
 permissions for the identity that runs Terraform:

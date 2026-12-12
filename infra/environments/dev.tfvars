@@ -33,6 +33,9 @@ bootstrap_admin_emails    = ["samlewis1999.sl@gmail.com"]
 min_instances = 0
 max_instances = 3
 
+# Script-only execution requires the isolated worker; never fall back to the API.
+candidate_worker_enabled = true
+
 # Pause the dev database outside working hours (00:00-07:00 UTC). Stopping
 # preserves all data, backups, and settings; only compute billing pauses.
 db_stop_schedule  = "0 0 * * *"

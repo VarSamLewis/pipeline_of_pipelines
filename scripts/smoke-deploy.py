@@ -28,6 +28,12 @@ def main(url: str, worker_url: str | None = None) -> None:
     with urlopen(f"{url.rstrip('/')}/capabilities", timeout=10) as response:
         capabilities = json.load(response)
     print(f"Capabilities: {capabilities}")
+    if capabilities.get("candidate_review") is not True:
+        raise SystemExit(
+            "Deployment cannot execute pipelines: isolated candidate worker is "
+            "not configured. Set candidate_worker_enabled=true in the environment "
+            "Terraform configuration after verifying worker isolation, then redeploy."
+        )
 
     if worker_url:
         request = Request(
