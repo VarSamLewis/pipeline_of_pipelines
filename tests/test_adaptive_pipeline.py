@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import json
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -11,6 +10,22 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
+
+_SCRIPT = """\
+import argparse
+from pathlib import Path
+import polars as pl
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--source-folder', type=Path)
+parser.add_argument('--output-folder', type=Path)
+args = parser.parse_args()
+source = next(args.source_folder.glob('*_data.csv'))
+frame = pl.read_csv(source).rename({'id': 'record_id', 'name': 'full_name'})
+frame.select('record_id', 'full_name', 'score').write_csv(
+    args.output_folder / 'records.csv'
+)
+"""
 
 
 def _enable_worker(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -78,38 +93,12 @@ def _execution_runs(spec_id: str) -> list:
         )
 
 
-def test_plan_may_not_change_approved_source_identity(simple_schema_file) -> None:
-    from adaptive_pipeline import _compile_candidate
+def test_only_complete_scripts_are_accepted() -> None:
+    from codegen import validate_script_proposal
 
-    mapping = {
-        "target_schema_json": json.loads(simple_schema_file.read_text()),
-        "columns": [
-            {
-                "target_table": "records",
-                "target_column": "record_id",
-                "source_columns": [{"source_column": "id"}],
-            }
-        ],
-    }
-    with pytest.raises(ValueError, match="source or target identities"):
-        _compile_candidate(
-            {
-                "mode": "plan",
-                "overrides": [
-                    {
-                        "target_table": "records",
-                        "target_column": "record_id",
-                        "source_columns": [{"source_column": "another"}],
-                    }
-                ],
-            },
-            mapping,
-        )
-    script, _, mode = _compile_candidate(
-        {"mode": "script", "script": "print('candidate')"}, mapping
-    )
-    assert mode == "script"
-    assert script == "print('candidate')"
+    with pytest.raises(ValueError, match="Only complete Python script"):
+        validate_script_proposal({"mode": "plan", "overrides": []})
+    assert validate_script_proposal({"script": _SCRIPT}) == _SCRIPT
 
 
 def test_worker_rejects_unconfigured_and_unsafe_sources(
@@ -252,7 +241,7 @@ def test_three_candidate_previews_publish_transparently(
 
     def propose(messages: list[dict[str, str]], **_kwargs: object) -> dict[str, object]:
         prompts.append(messages[-1]["content"])
-        return {"mode": "plan", "overrides": []}
+        return {"script": _SCRIPT}
 
     def preview(script: str, mapping: dict, sources: dict[str, str]) -> CandidateResult:
         nonlocal calls
@@ -385,7 +374,7 @@ def test_candidate_budget_cannot_be_extended_after_three_failures(
     monkeypatch.setattr(
         adaptive_pipeline,
         "call_mapping_llm",
-        lambda *_args, **_kwargs: {"mode": "plan"},
+        lambda *_args, **_kwargs: {"script": _SCRIPT},
     )
     executions = 0
 
@@ -428,7 +417,7 @@ def test_worker_unavailable_does_not_consume_the_budget(
     monkeypatch.setattr(
         adaptive_pipeline,
         "call_mapping_llm",
-        lambda *_args, **_kwargs: {"mode": "plan", "overrides": []},
+        lambda *_args, **_kwargs: {"script": _SCRIPT},
     )
 
     def unreachable(*_args: object, **_kwargs: object) -> None:
@@ -507,7 +496,7 @@ def test_stale_running_preview_is_reclaimed_and_budgeted(
     ) -> dict[str, object]:
         nonlocal calls
         calls += 1
-        return {"mode": "plan", "overrides": []}
+        return {"script": _SCRIPT}
 
     monkeypatch.setattr(adaptive_pipeline, "call_mapping_llm", propose)
     monkeypatch.setattr(
@@ -631,7 +620,7 @@ def test_reconcile_resumes_interrupted_publication(
     monkeypatch.setattr(
         adaptive_pipeline,
         "call_mapping_llm",
-        lambda *_args, **_kwargs: {"mode": "plan", "overrides": []},
+        lambda *_args, **_kwargs: {"script": _SCRIPT},
     )
     monkeypatch.setattr(
         adaptive_pipeline,
@@ -713,7 +702,7 @@ def test_reconcile_rejects_tampered_artifacts(
     monkeypatch.setattr(
         adaptive_pipeline,
         "call_mapping_llm",
-        lambda *_args, **_kwargs: {"mode": "plan", "overrides": []},
+        lambda *_args, **_kwargs: {"script": _SCRIPT},
     )
     monkeypatch.setattr(
         adaptive_pipeline,

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import copy
 import hashlib
 import io
 import json
@@ -16,11 +15,15 @@ from typing import Any, cast
 import httpx
 import polars as pl
 from byok import get_organization_api_key, get_organization_provider_base_url
-from codegen import generate_polars_script, generated_artifact_filenames
+from codegen import (
+    generated_artifact_filenames,
+    pipeline_generation_messages,
+    validate_script_proposal,
+)
 from config import get_settings
 from db_ops import get_mapping_spec, get_raw_file_by_id, get_session
 from dependencies import get_artifact_store, get_object_store
-from mapping import call_mapping_llm, validate_mapping_expression_dtypes
+from mapping import call_mapping_llm
 from mapping_specs import load_mapping_spec, load_target_schema_from_spec
 from models import (
     Client,
@@ -66,65 +69,6 @@ class PreviewExecutionError(ValueError):
     def __init__(self, message: str, failure_type: str | None) -> None:
         super().__init__(message)
         self.failure_type = failure_type or "ProcessError"
-
-
-_ALLOWED_OVERRIDES = {
-    "transformation_type",
-    "polars_expression",
-    "filter_expression",
-    "aggregation_source_table",
-    "aggregation_expression",
-    "aggregation_group_key",
-    "lookup_source_table",
-    "lookup_key",
-    "lookup_value",
-}
-
-
-def _compile_candidate(
-    proposal: dict[str, Any], mapping: dict[str, Any]
-) -> tuple[str, dict[str, Any], str]:
-    """Compile a plan grounded in approved columns, or accept a script draft."""
-    mode = proposal.get("mode")
-    if mode == "script":
-        script = proposal.get("script")
-        if not isinstance(script, str) or not script.strip():
-            raise ValueError("Script proposal has no Python code")
-        if len(script.encode()) > MAX_SCRIPT_BYTES:
-            raise ValueError("Candidate script is too large")
-        compile(script, "pipeline.py", "exec")
-        return script, mapping, mode
-    if mode != "plan":
-        raise ValueError("Proposal must choose plan or script mode")
-    overrides = proposal.get("overrides", [])
-    if not isinstance(overrides, list):
-        raise ValueError("Plan overrides must be a list")
-    updated = copy.deepcopy(mapping)
-    columns = {
-        (col["target_table"], col["target_column"]): col for col in updated["columns"]
-    }
-    seen: set[tuple[str, str]] = set()
-    for override in overrides:
-        if not isinstance(override, dict):
-            raise ValueError("Invalid plan override")
-        target = (override.get("target_table"), override.get("target_column"))
-        if target not in columns or target in seen:
-            raise ValueError("Plan references an unknown or repeated target field")
-        if set(override) - _ALLOWED_OVERRIDES - {"target_table", "target_column"}:
-            raise ValueError("Plan may not alter source or target identities")
-        seen.add(target)
-        columns[cast(tuple[str, str], target)].update(
-            {key: value for key, value in override.items() if key in _ALLOWED_OVERRIDES}
-        )
-    schema = load_target_schema_from_spec(updated)
-    errors = validate_mapping_expression_dtypes(updated["columns"], schema)
-    if errors:
-        raise ValueError("; ".join(errors))
-    script = generate_polars_script(updated, schema, "mapping.json")
-    if len(script.encode()) > MAX_SCRIPT_BYTES:
-        raise ValueError("Generated candidate exceeds script limit")
-    compile(script, "pipeline.py", "exec")
-    return script, updated, mode
 
 
 def _source_snapshots(mapping: dict[str, Any]) -> tuple[dict[str, str], dict[str, str]]:
@@ -327,48 +271,31 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
     if not key or not provider:
         raise ValueError("Configure an organization model provider before preview")
     feedback = "None"
+    previous_script = ""
     while True:
         candidate = _reserve_attempt(spec_id)
         try:
             proposal = call_mapping_llm(
-                [
-                    {
-                        "role": "system",
-                        "content": (
-                            "Propose a complete Polars transformation plan for the "
-                            "approved mapping, returning JSON. Prefer "
-                            '{"mode":"plan","overrides":[{"target_table":...,'
-                            '"target_column":...,"polars_expression":...}]} '
-                            "using only approved source and target fields. For cases "
-                            "the mapping generator cannot express, return "
-                            '{"mode":"script","script":"complete Python..."}. '
-                            "A script must accept --source-folder and --output-folder, "
-                            "load mapping.json from its own directory, and write one "
-                            "CSV per target table. Do not call the network "
-                            "or use secrets."
-                        ),
-                    },
-                    {
-                        "role": "user",
-                        "content": (
-                            "Approved mapping and schema: "
-                            f"{json.dumps(mapping, default=str)}\n"
-                            f"Previous attempt failure category: {feedback}. "
-                            "No raw source data is included."
-                        ),
-                    },
-                ],
+                pipeline_generation_messages(
+                    mapping, "mapping.json", feedback, previous_script
+                ),
                 model=get_settings().mapping_model,
                 api_key=key,
                 base_url=provider,
                 timeout_seconds=30,
             )
-            script, plan, mode = _compile_candidate(proposal, mapping)
+            draft = proposal.get("script")
+            if isinstance(draft, str) and len(draft.encode()) <= MAX_SCRIPT_BYTES:
+                previous_script = draft
+            script = validate_script_proposal(proposal)
             candidate.script = script
-            candidate.plan = plan
-            candidate.mode = mode
+            candidate.plan = mapping
+            candidate.mode = "script"
             candidate.source_hashes = hashes
-            preview = _request_preview(script, plan, sources)
+            get_artifact_store().write_artifact(
+                candidate.id, "pipeline.py", script.encode()
+            )
+            preview = _request_preview(script, mapping, sources)
             if not preview.passed:
                 raise PreviewExecutionError(
                     preview.error or "Candidate failed in worker", preview.failure_type
@@ -380,7 +307,7 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
             }
             if not frames:
                 raise ValueError("Candidate produced no valid target tables")
-            target_schema = load_target_schema_from_spec(plan)
+            target_schema = load_target_schema_from_spec(mapping)
             if set(frames) != {table.name for table in target_schema.tables}:
                 raise ValueError(
                     "Candidate output tables do not match the target schema"
@@ -392,7 +319,7 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
                     raise ValueError(
                         "Candidate output columns do not match the target schema"
                     )
-            validation = run_validation_tests(frames, plan["columns"], target_schema)
+            validation = run_validation_tests(frames, mapping["columns"], target_schema)
             failures = [test["test_name"] for test in validation if not test["passed"]]
             if failures:
                 raise ValueError("Validation checks failed: " + ", ".join(failures))

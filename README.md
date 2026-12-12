@@ -177,6 +177,15 @@ The API is then available at `http://127.0.0.1:8000`. Visit
    for review and reproducibility. A candidate
    with a failing validation test cannot be published.
 
+   **Script-only generation:** the model writes the complete Python pipeline;
+   there is no structured transformation-plan compiler or plan-mode fallback.
+   Each revision receives the approved mapping, schema, previous code and a
+   sanitized failure category (never source rows or worker stderr). Python
+   syntax and size are checked before execution. Scripts are retained in blob
+   storage before preview; output validation and publication hashes still apply.
+   Generated code is never executed in the API process: local execution also
+   requires `CANDIDATE_WORKER_URL` pointing to a separately isolated worker.
+
    The first rollout accepts complete source snapshots up to **2 MiB each / 4 MiB
    total**, with outputs up to 4 MiB. Larger inputs are rejected *before* any
    candidate runs; bounded sampling for those formats requires a follow-up.
