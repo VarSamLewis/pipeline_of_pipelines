@@ -101,14 +101,47 @@ def test_ingest_folder(
     assert any(f["original_filename"] == "data.csv" for f in batch.get("files", []))
 
 
+@pytest.mark.parametrize("worker_url", ["", "http://127.0.0.1:8001"])
+def test_legacy_output_folder_directs_callers_to_execute(
+    client: TestClient,
+    registered_client: dict,
+    client_with_schema: dict,
+    ingested_batch: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    worker_url: str,
+) -> None:
+    """Retired execution returns an actionable response with or without a worker."""
+    from dataclasses import replace
+
+    from config import get_settings
+    from routers import api
+
+    settings = replace(get_settings(), candidate_worker_url=worker_url)
+    monkeypatch.setattr(api, "get_settings", lambda: settings)
+    created = client.post(
+        f"/clients/{registered_client['id']}/mapping-specs",
+        json={
+            "source_raw_file_ids": ingested_batch["raw_file_ids"],
+            "target_schema": client_with_schema["schema"],
+        },
+    )
+    assert created.status_code == 200, created.text
+    spec_id = created.json()["id"]
+    response = client.post(f"/mapping-specs/{spec_id}/output-folder")
+    assert response.status_code == 409
+    assert f"POST /mapping-specs/{spec_id}/execute" in response.json()["detail"]
+    assert client.get(f"/mapping-specs/{spec_id}/candidates").json() == []
+
+
 def test_full_propose_approve_execute_flow(
     client: TestClient,
     mock_openai: None,
     registered_client: dict,
     client_with_schema: dict,
     ingested_batch: dict,
+    isolated_pipeline: str,
 ) -> None:
-    """End-to-end: propose, approve, generate output folder, and verify CSV."""
+    """Propose, approve, execute in the worker, and verify published artifacts."""
     client_id = registered_client["id"]
 
     schema_response = client.get(f"/clients/{client_id}/target-schema")
@@ -148,17 +181,28 @@ def test_full_propose_approve_execute_flow(
     assert approve_response.status_code == 200, approve_response.text
     assert approve_response.json()["status"] == "approved"
 
-    output_response = client.post(f"/mapping-specs/{spec_id}/output-folder")
+    retired = client.post(f"/mapping-specs/{spec_id}/output-folder")
+    assert retired.status_code == 409
+    assert f"/mapping-specs/{spec_id}/execute" in retired.json()["detail"]
+
+    output_response = client.post(f"/mapping-specs/{spec_id}/execute")
     assert output_response.status_code == 200, output_response.text
-    folder = output_response.json()
+    run_id = output_response.json()["execution_run_id"]
+    assert client.get(f"/execution-runs/{run_id}").json()["status"] == "success"
+    from dependencies import get_artifact_store
+
+    names = {
+        path.name for path in get_artifact_store().folder(uuid.UUID(spec_id)).iterdir()
+    }
     filename_prefix = r".+__records__\d{8}T\d{6}Z"
-    assert re.search(filename_prefix + r"_pipeline\.py$", folder["pipeline_py_path"])
-    assert re.search(filename_prefix + r"_mapping\.json$", folder["mapping_json_path"])
-    assert re.search(filename_prefix + r"_results\.csv$", folder["results_csv_path"])
-    assert set(Path(folder["folder_path"]).glob("*")) == {
-        Path(folder["pipeline_py_path"]),
-        Path(folder["mapping_json_path"]),
-        Path(folder["results_csv_path"]),
+    for suffix in ("pipeline.py", "mapping.json", "results.csv"):
+        assert any(
+            re.fullmatch(filename_prefix + "_" + re.escape(suffix), name)
+            for name in names
+        )
+    assert "records.csv" in names
+    assert set(output_response.json()["csv_paths"]) == {
+        "records",
     }
 
     mapping_response = client.get(f"/output-folders/{spec_id}/mapping.json")
@@ -173,8 +217,7 @@ def test_full_propose_approve_execute_flow(
 
     pipeline_response = client.get(f"/output-folders/{spec_id}/pipeline.py")
     assert pipeline_response.status_code == 200
-    assert "def build_target_tables()" in pipeline_response.text
-    assert "_mapping.json" in pipeline_response.text
+    assert pipeline_response.text == isolated_pipeline
 
     csv_response = client.get(f"/output-folders/{spec_id}/results.csv")
     assert csv_response.status_code == 200
@@ -379,6 +422,7 @@ def test_multi_table_outputs_download_and_preview_independently(
     simple_schema_file: Path,
     mock_openai: None,
     monkeypatch: pytest.MonkeyPatch,
+    isolated_pipeline: str,
 ) -> None:
     """An executed mapping exposes one real CSV per target table in API and UI."""
     import json
@@ -422,8 +466,9 @@ def test_multi_table_outputs_download_and_preview_independently(
         ).status_code
         == 200
     )
-    generated = client.post(f"/mapping-specs/{spec_id}/output-folder")
-    assert generated.status_code == 200, generated.text
+    executed = client.post(f"/mapping-specs/{spec_id}/execute")
+    assert executed.status_code == 200, executed.text
+    assert set(executed.json()["csv_paths"]) == {"records", "records_copy"}
     for table in ("records", "records_copy"):
         download = client.get(f"/output-folders/{spec_id}/tables/{table}.csv")
         assert download.status_code == 200, download.text
@@ -432,9 +477,6 @@ def test_multi_table_outputs_download_and_preview_independently(
         client.get(f"/output-folders/{spec_id}/tables/unknown.csv").status_code == 404
     )
 
-    # Execute to get a run ID for the website's result-review screen.
-    executed = client.post(f"/mapping-specs/{spec_id}/execute")
-    assert executed.status_code == 200, executed.text
     run_id = executed.json()["execution_run_id"]
     page = client.get(f"/results/{run_id}")
     assert page.status_code == 200, page.text
@@ -814,12 +856,12 @@ def test_mapping_keeps_its_context_snapshot_after_supersession(
     spec_id = created.json()["id"]
     proposed = client.post(f"/mapping-specs/{spec_id}/propose", headers=headers)
     assert proposed.status_code == 200, proposed.text
-    assert old_id in client.get(f"/mapping-specs/{spec_id}").json()[
-        "context_evidence_ids"
-    ]
+    assert (
+        old_id in client.get(f"/mapping-specs/{spec_id}").json()["context_evidence_ids"]
+    )
     upload("Customer account fee is 20")
     with get_session() as session:
         assert session.get(ExtractedEvidence, uuid.UUID(old_id)).active is False
-    assert old_id in client.get(f"/mapping-specs/{spec_id}").json()[
-        "context_evidence_ids"
-    ]
+    assert (
+        old_id in client.get(f"/mapping-specs/{spec_id}").json()["context_evidence_ids"]
+    )

@@ -1,0 +1,140 @@
+# Architecture
+
+The LLM proposes mappings and writes complete Python pipelines. The application
+owns approval, orchestration, validation and audit records—not a transformation
+DSL or code compiler. Generated pipelines run only in a separate worker container.
+
+## System overview
+
+```mermaid
+flowchart TB
+    User["User / browser / CLI"]
+
+    subgraph Application["Trusted application service · FastAPI"]
+        Routes["Web UI and JSON API<br/>Authentication and client access checks"]
+        Workflow["Upload, mapping review and result approval<br/>workflow.py"]
+        Parse["Parse files and profile tables<br/>parser.py"]
+        Mapping["Retrieve evidence and propose mappings<br/>mapping.py"]
+        Generation["LLM script generation and syntax checks<br/>codegen.py"]
+        Candidates["Bounded candidate loop and publication<br/>adaptive_pipeline.py"]
+        Validation["Output checks and audit records<br/>pipeline.py"]
+    end
+
+    DB[("PostgreSQL + pgvector<br/>Catalogs, evidence, mappings,<br/>candidates, runs and lineage")]
+    Blobs[("Blob storage · GCS or local adapter<br/>Raw files, scripts, snapshots,<br/>CSV outputs and logs")]
+    Model["Organization-configured<br/>OpenAI-compatible LLM provider"]
+
+    subgraph Isolation["Separate disposable worker container"]
+        Worker["Execution API<br/>sandbox_worker.py"]
+        Process["Model-authored Python / Polars<br/>Bounded inputs, time and output size"]
+        Worker --> Process
+    end
+
+    User --> Routes
+    Routes --> Workflow
+    Routes --> Candidates
+    Workflow --> Parse
+    Parse --> DB
+    Workflow --> Blobs
+    Workflow --> Mapping
+    Mapping <--> DB
+    Mapping <--> Model
+    Workflow --> DB
+    Candidates --> Generation
+    Generation <--> Model
+    Candidates <--> DB
+    Candidates <--> Blobs
+    Candidates -->|"Authenticated request: script, mapping, source bytes"| Worker
+    Worker -->|"CSV bytes or execution failure"| Candidates
+    Candidates --> Validation
+    Validation --> DB
+```
+
+The worker receives copied source bytes, not storage or database credentials.
+The application reads and writes durable storage on its behalf.
+
+## Mapping-to-output flow
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant App as Application
+    participant LLM as LLM provider
+    participant Store as Blob storage
+    participant Worker as Isolated worker
+    participant DB as PostgreSQL
+
+    User->>App: Upload source files and target schema
+    App->>Store: Retain immutable raw files
+    App->>DB: Store profiles, catalogs and extracted evidence
+    App->>LLM: Request mapping proposal with schema and relevant evidence
+    LLM-->>App: Proposed mappings and transformation intent
+    App->>DB: Save versioned mapping
+    App-->>User: Review mappings and request changes
+    User->>App: Approve mapping and run
+    App->>DB: Record mapping approval
+    App->>Store: Read and hash bounded source snapshots
+
+    loop At most three candidate attempts; stop on first passing candidate
+        App->>LLM: Mapping, schema, previous script and sanitized failure feedback
+        LLM-->>App: Complete Python script
+        App->>App: Check script size and Python syntax
+        opt Script passes pre-execution checks
+            App->>Store: Retain candidate script
+            App->>Worker: Script, mapping metadata and source snapshots
+            Worker->>Worker: Execute once with resource limits
+            Worker-->>App: CSV outputs or execution failure
+            Note over Worker: Container exits after execution response
+            App->>App: Check output tables, columns and validation rules
+        end
+        App->>DB: Record candidate status and diagnostics
+    end
+
+    opt A candidate passes validation
+        App->>Store: Retain outputs and complete source snapshots
+        App->>DB: Retain source, script, mapping and output hashes
+        App->>App: Reverify retained hashes before publication
+        App->>Store: Publish exact candidate code, mapping and CSV outputs
+        App->>DB: Record execution, validation, lineage and publishing identity
+        App-->>User: Display results for review
+        User->>App: Approve or reject results
+        App->>DB: Record result decision
+    end
+```
+
+## Boundaries and guarantees
+
+- **Model responsibility:** interpret transformation intent and generate the entire
+  script. Mapping expressions are suggestions, not executable templates.
+- **Application responsibility:** enforce access and approval gates, check syntax
+  and size, validate returned outputs, retain artifacts and publish verified results.
+  Syntax checks do not execute the script or establish semantic correctness.
+- **Worker boundary:** no inherited application secrets or direct database/blob
+  access. Deployment must deny outbound traffic, use an unprivileged service
+  account and avoid reusing containers after execution. Python resource limits
+  alone are not a security sandbox.
+- **Model feedback:** candidate-generation requests exclude raw source rows and
+  worker stdout/stderr. Retries receive previous code, a failure category and
+  supported failed-check names. Initial mapping proposals can include retrieved
+  source evidence; that is a separate provider interaction.
+- **Review:** the normal run action publishes the first validated candidate under
+  the mapping approver's identity. Explicit candidate-review endpoints also exist;
+  a separate code-review screen is not mandatory. Result approval remains separate.
+- **Reproducibility:** retain the exact generated code and input/output hashes;
+  do not regenerate code when publishing. Publication checkpoints support recovery
+  after interrupted requests.
+
+## Code map
+
+| Area | Main files |
+| --- | --- |
+| HTTP entry points | `backend/src/app.py`, `backend/src/ui.py`, `backend/src/routers/api.py` |
+| Workflow and mapping representation | `backend/src/workflow.py`, `backend/src/mapping_specs.py` |
+| Ingestion and evidence | `backend/src/parser.py`, `backend/src/db_ops.py` |
+| Mapping proposals | `backend/src/mapping.py` |
+| Complete-script generation | `backend/src/codegen.py` |
+| Candidate retries and publication | `backend/src/adaptive_pipeline.py` |
+| Container execution | `backend/src/sandbox_worker.py` |
+| Validation and execution records | `backend/src/pipeline.py` |
+| Storage adapters | `backend/src/artifact_store.py`, `backend/src/dependencies.py` |
+| Persistence models | `backend/src/models.py` |

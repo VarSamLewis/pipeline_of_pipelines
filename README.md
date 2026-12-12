@@ -143,25 +143,29 @@ The API is then available at `http://127.0.0.1:8000`. Visit
      -d '{"reviewer": "data-guardian"}'
    ```
 
-5. **Generate the deliverable folder**
+5. **Execute the approved mapping in the isolated worker**
 
    ```bash
-   curl -X POST "http://127.0.0.1:8000/mapping-specs/<spec-id>/output-folder"
+   curl -X POST "http://127.0.0.1:8000/mapping-specs/<spec-id>/execute"
    ```
 
-   This produces exactly three files:
+   This publishes descriptively named pipeline and mapping artifacts, plus one
+   CSV per target table. The download routes below provide stable aliases:
 
    - `pipeline.py` — standalone Polars transformation script
    - `mapping.json` — human- and machine-readable mapping spec
-   - `results.csv` — transformed output
+   - `results.csv` — transformed output for a single target table
+
+   The legacy `POST /mapping-specs/<spec-id>/output-folder` route returns HTTP
+   409 with instructions to use `/execute`; it no longer executes pipelines.
 
    Retrieve them at:
 
    ```bash
    curl http://127.0.0.1:8000/output-folders/<spec-id>/pipeline.py
    curl http://127.0.0.1:8000/output-folders/<spec-id>/mapping.json
-    curl http://127.0.0.1:8000/output-folders/<spec-id>/results.csv
-    ```
+   curl http://127.0.0.1:8000/output-folders/<spec-id>/results.csv
+   ```
 
    **Deployed reviewable execution:** Terraform configures a separate Cloud Run
    candidate worker with no app secrets, no project permissions, denied outbound
@@ -176,6 +180,15 @@ The API is then available at `http://127.0.0.1:8000`. Visit
    mapping version. Code, complete source snapshots, and their hashes are retained
    for review and reproducibility. A candidate
    with a failing validation test cannot be published.
+
+   **Script-only generation:** the model writes the complete Python pipeline;
+   there is no structured transformation-plan compiler or plan-mode fallback.
+   Each revision receives the approved mapping, schema, previous code and a
+   sanitized failure category (never source rows or worker stderr). Python
+   syntax and size are checked before execution. Scripts are retained in blob
+   storage before preview; output validation and publication hashes still apply.
+   Generated code is never executed in the API process: local execution also
+   requires `CANDIDATE_WORKER_URL` pointing to a separately isolated worker.
 
    The first rollout accepts complete source snapshots up to **2 MiB each / 4 MiB
    total**, with outputs up to 4 MiB. Larger inputs are rejected *before* any
