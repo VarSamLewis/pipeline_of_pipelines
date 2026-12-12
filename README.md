@@ -193,6 +193,11 @@ The API is then available at `http://127.0.0.1:8000`. Visit
    with identical failures stop the loop early rather than spend a third attempt.
    Output validation and publication hashes still apply; API-side quality checks
    use fixed built-in operations, never evaluated Python expressions.
+   Generation and repair receive an exact `runtime_source_manifest` of selected
+   snapshot filenames and formats, also embedded in the worker's mapping metadata
+   and the published mapping. Scripts must use those filenames rather than guess
+   bare CSV paths. Runtime diagnostics include caller line numbers as well as the
+   deepest failing line, so repair can identify a bad path passed into a helper.
    Generated code is never executed in the API process: local execution also
    requires `CANDIDATE_WORKER_URL` pointing to a separately isolated worker.
 
