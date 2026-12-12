@@ -12,6 +12,9 @@ from pipeline_diagnostics import (
     candidate_execution_error,
     failure_details,
     log_failure,
+    runtime_error_feedback,
+    safe_worker_error,
+    syntax_error_feedback,
 )
 
 
@@ -46,6 +49,73 @@ def test_worker_stderr_and_csv_rows_are_not_logged() -> None:
 def test_provider_timeout_has_gateway_timeout_status() -> None:
     details = failure_details("model_generation", TimeoutError("Provider timed out"))
     assert details["http_status"] == 504
+
+
+def test_syntax_feedback_is_bounded_and_redacted_but_logs_omit_code() -> None:
+    script = "# org-secret\n" + "# context\n" * 22 + "def broken(:\n    pass\n"
+    with pytest.raises(SyntaxError) as raised:
+        compile(script, "pipeline.py", "exec")
+    error = raised.value
+    feedback = syntax_error_feedback(error, script, "org-secret")
+    assert "line 24, column 12" in feedback
+    assert "24: def broken(:" in feedback
+    assert "1: " not in feedback
+    assert "org-secret" not in feedback
+    assert len(feedback) < 2000
+    details = failure_details("script_validation", error)
+    assert details["syntax_error"]["line"] == 24
+    assert details["syntax_error"]["column"] == 12
+    assert "def broken" not in str(details)
+
+
+def test_syntax_feedback_redacts_secrets_in_nearby_code() -> None:
+    script = "token = 'org-secret'\ndef broken(:\n    pass\n"
+    with pytest.raises(SyntaxError) as raised:
+        compile(script, "pipeline.py", "exec")
+    feedback = syntax_error_feedback(raised.value, script, "org-secret")
+    assert "org-secret" not in feedback
+    assert "[REDACTED]" in feedback
+
+
+def test_runtime_feedback_uses_structured_locations_not_private_stderr() -> None:
+    from adaptive_pipeline import PreviewExecutionError
+    from sandbox_worker import CandidateResult
+
+    result = CandidateResult(
+        passed=False,
+        failure_type="KeyError",
+        failure_message="'Alice,12345'",
+        error="Traceback with private row Alice,12345",
+        script_line=2,
+        execution_phase="execution",
+        return_code=1,
+    )
+    script = "# generated draft\nvalue = frame['missing']\n"
+    feedback = runtime_error_feedback(result, script)
+    assert '"line": 2' in feedback
+    assert '"phase": "execution"' in feedback
+    assert "2: value = frame['missing']" in feedback
+    assert "Alice" not in feedback
+    assert "Traceback" not in feedback
+    details = failure_details(
+        "worker_execution",
+        PreviewExecutionError(result.error or "", "KeyError", result),
+    )
+    assert details["worker_error"]["line"] == 2
+    assert "Alice" not in str(details)
+
+
+def test_known_safe_python_runtime_message_is_preserved() -> None:
+    from sandbox_worker import CandidateResult
+
+    result = CandidateResult(
+        passed=False,
+        failure_type="TypeError",
+        failure_message="'Expr' object is not subscriptable",
+        script_line=25,
+        execution_phase="execution",
+    )
+    assert safe_worker_error(result)["message"] == "'Expr' object is not subscriptable"
 
 
 def test_database_parameters_are_not_logged() -> None:

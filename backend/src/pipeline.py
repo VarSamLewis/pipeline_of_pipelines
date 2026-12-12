@@ -40,6 +40,7 @@ def build_validation_tests(
                     "severity": "error",
                     "target_table": target_table,
                     "column": col["target_column"],
+                    "kind": "not_null",
                     "expression": (
                         f"pl.col('{col['target_column']}').is_not_null().all()"
                     ),
@@ -52,6 +53,7 @@ def build_validation_tests(
                     "severity": "error",
                     "target_table": target_table,
                     "column": col["target_column"],
+                    "kind": "unique",
                     "expression": f"pl.col('{col['target_column']}').is_unique().all()",
                 }
             )
@@ -70,6 +72,7 @@ def build_validation_tests(
                     "severity": "warning",
                     "target_table": target_table,
                     "column": col["target_column"],
+                    "kind": test,
                     "expression": expression,
                 }
             )
@@ -102,14 +105,18 @@ def run_validation_tests(
             )
             continue
         try:
-            expr = eval(
-                test["expression"],
-                {"pl": pl, "col": pl.col, "when": pl.when},
-                {test["column"]: df[test["column"]]},
-            )
-            # Polars expressions are lazy; evaluate them against the DataFrame.
-            result = df.select(expr).item() if isinstance(expr, pl.Expr) else expr
-            passed = bool(result)
+            series = df[test["column"]]
+            if test["kind"] == "not_null":
+                passed = series.null_count() == 0
+            elif test["kind"] == "unique":
+                passed = series.n_unique() == len(series)
+            elif test["kind"] == "positive":
+                passed = bool((series > 0).all())
+            else:
+                raise ValueError(
+                    "Unsupported validation check; only not_null, unique and "
+                    "positive are supported. Custom Python is never run by the API."
+                )
         except Exception as exc:
             passed = False
             details["error"] = str(exc)

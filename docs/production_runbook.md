@@ -142,6 +142,29 @@ diagnostic, intended HTTP status and whether worker dispatch was reached. A
 before any generated script reaches the worker. Provider/storage configuration
 errors should be investigated before changing models.
 
+Bounded script drafts are retained in candidate storage before Python syntax
+validation, including rejected drafts. Syntax failures log the line/column and
+reason, without logging code. The next model attempt receives that location and
+a short, credential-redacted excerpt of its own previous code. Worker stderr and
+source rows are never included in this repair feedback.
+
+The main app uses Python compilation solely as a syntax check: generated scripts
+are never executed or imported there. There are no Ruff/mypy/ty execution gates.
+The isolated worker makes no model calls and receives no provider credentials.
+It returns an exception type/message, script line, execution phase and exit code;
+the main app forwards only vetted runtime messages and locations to its repair
+call. Arbitrary stderr and runtime values remain excluded from logs/model prompts.
+API-side output checks use trusted `not_null`, `unique` and `positive` operations;
+custom Python test strings fail validation instead of being evaluated.
+
+The limit is three **generation attempts**, not three worker executions. Syntax
+failures consume no worker execution. Repeating an identical script and identical
+failure stops repair early; `stop_reason: duplicate_failure` and `duplicate_of`
+identify the repeated attempt. Subsequent requests cannot restart that stopped
+mapping version. A changed script or different failure can still use the remaining
+budget. Script hashes and failure fingerprints support this comparison without
+logging code or raw error values.
+
 `pipeline_worker_unavailable` records transport errors without consuming the
 attempt budget. `pipeline_request_failed` links UI failures to the request ID;
 request-audit logs now contain the actual non-200 status.

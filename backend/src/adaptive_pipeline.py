@@ -18,6 +18,7 @@ from byok import get_organization_api_key, get_organization_provider_base_url
 from codegen import (
     generated_artifact_filenames,
     pipeline_generation_messages,
+    script_from_proposal,
     validate_script_proposal,
 )
 from config import get_settings
@@ -44,10 +45,11 @@ from pipeline_diagnostics import (
     candidate_execution_error,
     failure_details,
     log_failure,
+    runtime_error_feedback,
     safe_error_text,
+    syntax_error_feedback,
 )
 from sandbox_worker import (
-    MAX_SCRIPT_BYTES,
     MAX_SOURCE_BYTES,
     MAX_TOTAL_SOURCE_BYTES,
     CandidateRequest,
@@ -55,7 +57,7 @@ from sandbox_worker import (
 )
 from sqlmodel import select
 
-MAX_CANDIDATE_RUNS = 3  # Per mapping version, including failed previews.
+MAX_CANDIDATE_RUNS = 3  # Generation attempts, including syntax and preview failures.
 # A prepare request runs at most one LLM call plus preview per attempt, and the
 # API caps requests at 300s. The lease must comfortably exceed that ceiling so
 # an in-flight request is never reclaimed by a concurrent one.
@@ -71,11 +73,17 @@ class WorkerUnavailableError(RuntimeError):
 
 
 class PreviewExecutionError(ValueError):
-    """Keep worker details for human review but send only the type to the model."""
+    """Retain raw worker errors; only vetted structured details reach the model."""
 
-    def __init__(self, message: str, failure_type: str | None) -> None:
+    def __init__(
+        self,
+        message: str,
+        failure_type: str | None,
+        worker_result: CandidateResult | None = None,
+    ) -> None:
         super().__init__(message)
         self.failure_type = failure_type or "ProcessError"
+        self.worker_result = worker_result
 
 
 def _source_snapshots(mapping: dict[str, Any]) -> tuple[dict[str, str], dict[str, str]]:
@@ -185,9 +193,11 @@ def _reserve_attempt(spec_id: uuid.UUID) -> PipelineCandidate:
             item.status in {"passed", "publishing", "approved"} for item in previous
         ):
             raise ValueError("A candidate is already awaiting review or approved")
+        if previous and previous[-1].result.get("stop_reason") == "duplicate_failure":
+            raise candidate_execution_error(previous[-1])
         if len(previous) >= MAX_CANDIDATE_RUNS:
             raise ValueError(
-                "Three candidate executions exhausted for this mapping version"
+                "Three generation attempts exhausted for this mapping version"
             )
         candidate = PipelineCandidate(
             mapping_spec_id=spec_id,
@@ -284,6 +294,11 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
         raise ValueError("Configure an organization model provider before preview")
     feedback = "None"
     previous_script = ""
+    seen_failures = {
+        str(item.result["failure_fingerprint"]): str(item.id)
+        for item in get_candidates(spec_id)
+        if item.status == "failed" and item.result.get("failure_fingerprint")
+    }
     while True:
         candidate = _reserve_attempt(spec_id)
         stage = "model_generation"
@@ -298,10 +313,8 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
                 timeout_seconds=30,
             )
             stage = "script_validation"
-            draft = proposal.get("script")
-            if isinstance(draft, str) and len(draft.encode()) <= MAX_SCRIPT_BYTES:
-                previous_script = draft
-            script = validate_script_proposal(proposal)
+            script = script_from_proposal(proposal)
+            previous_script = script
             candidate.script = script
             candidate.plan = mapping
             candidate.mode = "script"
@@ -310,11 +323,15 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
             get_artifact_store().write_artifact(
                 candidate.id, "pipeline.py", script.encode()
             )
+            stage = "script_validation"
+            validate_script_proposal(proposal)
             stage = "worker_execution"
             preview = _request_preview(script, mapping, sources)
             if not preview.passed:
                 raise PreviewExecutionError(
-                    preview.error or "Candidate failed in worker", preview.failure_type
+                    preview.error or "Candidate failed in worker",
+                    preview.failure_type,
+                    preview,
                 )
             stage = "output_validation"
             frames = {
@@ -389,6 +406,39 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
             raise
         except Exception as exc:
             details = failure_details(stage, exc, key)
+            duplicate = False
+            if candidate.script:
+                details["script_sha256"] = hashlib.sha256(
+                    candidate.script.encode()
+                ).hexdigest()
+                identity = str(exc)
+                if isinstance(exc, PreviewExecutionError) and exc.worker_result:
+                    identity = json.dumps(
+                        {
+                            "message": exc.worker_result.failure_message or str(exc),
+                            "line": exc.worker_result.script_line,
+                            "phase": exc.worker_result.execution_phase,
+                        },
+                        sort_keys=True,
+                    )
+                fingerprint = hashlib.sha256(
+                    json.dumps(
+                        {
+                            "script": details["script_sha256"],
+                            "stage": stage,
+                            "type": details["error_type"],
+                            "error": identity,
+                        },
+                        sort_keys=True,
+                    ).encode()
+                ).hexdigest()
+                details["failure_fingerprint"] = fingerprint
+                duplicate = fingerprint in seen_failures
+                if duplicate:
+                    details["stop_reason"] = "duplicate_failure"
+                    details["duplicate_of"] = seen_failures[fingerprint]
+                else:
+                    seen_failures[fingerprint] = str(candidate.id)
             log_failure(
                 "pipeline_candidate_failed",
                 mapping_spec_id=spec_id,
@@ -402,8 +452,8 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
                 _save_candidate(candidate, expected_status="running")
             except CandidateSupersededError:
                 return _reload_candidate(candidate)
-            # Only the exception category and failed check names may reach the LLM,
-            # never a traceback, original rows, or worker stdout/stderr.
+            # Repairs are orchestrated here, never by the worker. Only safe
+            # structured runtime fields and the model's own code reach the LLM.
             checks = (
                 re.findall(r"[\w.-]+\.(?:not_null|unique|positive)", str(exc))
                 if str(exc).startswith("Validation checks failed: ")
@@ -413,7 +463,13 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
             if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,79}", failure_type):
                 failure_type = "ProcessError"
             feedback = f"{failure_type}; checks: {', '.join(checks[:10])}"
-            if candidate.attempt == MAX_CANDIDATE_RUNS:
+            if stage == "script_validation" and isinstance(exc, SyntaxError):
+                feedback += "\n" + syntax_error_feedback(exc, previous_script, key)
+            if isinstance(exc, PreviewExecutionError) and exc.worker_result:
+                feedback += "\n" + runtime_error_feedback(
+                    exc.worker_result, previous_script, key
+                )
+            if duplicate or candidate.attempt == MAX_CANDIDATE_RUNS:
                 return candidate
 
 
@@ -637,7 +693,14 @@ def execute_candidate(spec_id: uuid.UUID, reviewer: str) -> uuid.UUID:
     candidates = get_candidates(spec_id)
     pending = next((item for item in candidates if item.status == "passed"), None)
     if pending is None:
-        if len(candidates) >= MAX_CANDIDATE_RUNS and candidates[-1].status == "failed":
+        if (
+            candidates
+            and candidates[-1].status == "failed"
+            and (
+                len(candidates) >= MAX_CANDIDATE_RUNS
+                or candidates[-1].result.get("stop_reason") == "duplicate_failure"
+            )
+        ):
             raise candidate_execution_error(candidates[-1])
         pending = prepare_candidate(spec_id)
     if pending.status != "passed":

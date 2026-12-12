@@ -19,7 +19,7 @@ import tempfile
 import time
 from contextlib import suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
@@ -46,6 +46,12 @@ class CandidateResult(BaseModel):
     passed: bool
     error: str | None = None
     failure_type: str | None = None
+    failure_message: str | None = Field(default=None, max_length=2000)
+    script_line: int | None = Field(default=None, ge=1)
+    execution_phase: (
+        Literal["worker_setup", "execution", "output_collection"] | None
+    ) = None
+    return_code: int | None = None
     outputs: dict[str, str] = Field(default_factory=dict)
 
 
@@ -77,6 +83,7 @@ def execute_candidate(request: CandidateRequest) -> JSONResponse:
             passed=False,
             error="Worker could not finish preview",
             failure_type="WorkerError",
+            execution_phase="worker_setup",
         )
     return JSONResponse(result.model_dump(), background=BackgroundTask(_exit_worker))
 
@@ -147,21 +154,38 @@ def _execute(request: CandidateRequest) -> CandidateResult:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait()
                 return CandidateResult(
-                    passed=False, error="Candidate exceeded time limit"
+                    passed=False,
+                    error="Candidate exceeded time limit",
+                    failure_type="TimeoutError",
+                    failure_message=(
+                        f"Script exceeded the {TIMEOUT_SECONDS}-second limit"
+                    ),
+                    execution_phase="execution",
                 )
         with suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
         if return_code:
             # The caller never forwards stderr or source rows to the LLM.
             error = (root / "stderr").read_text(errors="replace")[-4000:]
-            types = re.findall(
-                r"(?m)^([\w.]+(?:Error|Exception))(?=:)", error
+            exceptions = re.findall(
+                r"(?m)^([\w.]+(?:Error|Exception)):\s*([^\n]*)", error
             )
-            failure_type = types[-1].rsplit(".", 1)[-1] if types else "ProcessError"
+            failure_type = (
+                exceptions[-1][0].rsplit(".", 1)[-1] if exceptions else "ProcessError"
+            )
+            lines = re.findall(r'File "[^"\n]*[/\\]pipeline\.py", line (\d+)', error)
             return CandidateResult(
                 passed=False,
                 error=f"Exit {return_code}: {error}",
                 failure_type=failure_type,
+                failure_message=(
+                    exceptions[-1][1].replace(str(root), "<workdir>")[:2000]
+                    if exceptions
+                    else None
+                ),
+                script_line=int(lines[-1]) if lines else None,
+                execution_phase="execution",
+                return_code=return_code,
             )
         outputs: dict[str, str] = {}
         output_bytes = 0
@@ -172,11 +196,19 @@ def _execute(request: CandidateRequest) -> CandidateResult:
             output_bytes += size
             if output_bytes > MAX_OUTPUT_BYTES:
                 return CandidateResult(
-                    passed=False, error="Candidate output exceeds limit"
+                    passed=False,
+                    error="Candidate output exceeds limit",
+                    failure_type="OutputLimitError",
+                    failure_message="Candidate output exceeds the size limit",
+                    execution_phase="output_collection",
                 )
             outputs[path.name] = base64.b64encode(path.read_bytes()).decode("ascii")
         if not outputs:
             return CandidateResult(
-                passed=False, error="Candidate produced no CSV output"
+                passed=False,
+                error="Candidate produced no CSV output",
+                failure_type="MissingOutputError",
+                failure_message="Candidate produced no CSV output",
+                execution_phase="output_collection",
             )
         return CandidateResult(passed=True, outputs=outputs)
