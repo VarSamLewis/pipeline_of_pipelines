@@ -39,6 +39,13 @@ from pipeline import (
     record_validation_results,
     run_validation_tests,
 )
+from pipeline_diagnostics import (
+    PipelineExecutionError,
+    candidate_execution_error,
+    failure_details,
+    log_failure,
+    safe_error_text,
+)
 from sandbox_worker import (
     MAX_SCRIPT_BYTES,
     MAX_SOURCE_BYTES,
@@ -258,7 +265,12 @@ def _reload_candidate(candidate: PipelineCandidate) -> PipelineCandidate:
 def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
     """Try at most three revisions, stopping for review at the first passing one."""
     if not get_settings().candidate_worker_url:
-        raise RuntimeError("Isolated candidate worker is not configured")
+        raise PipelineExecutionError(
+            "Isolated candidate worker is not configured. No script was executed. "
+            "Configure CANDIDATE_WORKER_URL and redeploy before retrying; changing "
+            "the model will not fix this configuration error.",
+            503,
+        )
     mapping = load_mapping_spec(spec_id)
     sources, hashes = _source_snapshots(mapping)
     with get_session() as session:
@@ -274,6 +286,7 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
     previous_script = ""
     while True:
         candidate = _reserve_attempt(spec_id)
+        stage = "model_generation"
         try:
             proposal = call_mapping_llm(
                 pipeline_generation_messages(
@@ -284,6 +297,7 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
                 base_url=provider,
                 timeout_seconds=30,
             )
+            stage = "script_validation"
             draft = proposal.get("script")
             if isinstance(draft, str) and len(draft.encode()) <= MAX_SCRIPT_BYTES:
                 previous_script = draft
@@ -292,14 +306,17 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
             candidate.plan = mapping
             candidate.mode = "script"
             candidate.source_hashes = hashes
+            stage = "script_storage"
             get_artifact_store().write_artifact(
                 candidate.id, "pipeline.py", script.encode()
             )
+            stage = "worker_execution"
             preview = _request_preview(script, mapping, sources)
             if not preview.passed:
                 raise PreviewExecutionError(
                     preview.error or "Candidate failed in worker", preview.failure_type
                 )
+            stage = "output_validation"
             frames = {
                 Path(name).stem: pl.read_csv(io.BytesIO(base64.b64decode(content)))
                 for name, content in preview.outputs.items()
@@ -323,6 +340,7 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
             failures = [test["test_name"] for test in validation if not test["passed"]]
             if failures:
                 raise ValueError("Validation checks failed: " + ", ".join(failures))
+            stage = "artifact_storage"
             store = get_artifact_store()
             output_hashes: dict[str, str] = {}
             for name, encoded in preview.outputs.items():
@@ -347,21 +365,40 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
                 "script_sha256": hashlib.sha256(script.encode()).hexdigest(),
             }
             candidate.status = "passed"
+            stage = "candidate_recording"
             _save_candidate(candidate, expected_status="running")
             return candidate
         except CandidateSupersededError:
             # Another actor reclaimed or finalized this attempt; its state is
             # already recorded. Stop without touching the attempt budget.
             return _reload_candidate(candidate)
-        except WorkerUnavailableError:
+        except WorkerUnavailableError as exc:
             # Infrastructural failure, not a candidate failure: release the
             # reserved attempt so an outage does not consume the budget.
+            log_failure(
+                "pipeline_worker_unavailable",
+                mapping_spec_id=spec_id,
+                candidate_id=candidate.id,
+                attempt=candidate.attempt,
+                stage="worker_dispatch",
+                error_type=type(exc).__name__,
+                diagnostic=safe_error_text(str(exc.__cause__ or exc), key),
+                http_status=503,
+            )
             _discard_attempt(candidate)
             raise
         except Exception as exc:
+            details = failure_details(stage, exc, key)
+            log_failure(
+                "pipeline_candidate_failed",
+                mapping_spec_id=spec_id,
+                candidate_id=candidate.id,
+                attempt=candidate.attempt,
+                **details,
+            )
             try:
                 candidate.status = "failed"
-                candidate.result = {"error": str(exc)[:4000]}
+                candidate.result = {"error": safe_error_text(str(exc), key), **details}
                 _save_candidate(candidate, expected_status="running")
             except CandidateSupersededError:
                 return _reload_candidate(candidate)
@@ -600,11 +637,11 @@ def execute_candidate(spec_id: uuid.UUID, reviewer: str) -> uuid.UUID:
     candidates = get_candidates(spec_id)
     pending = next((item for item in candidates if item.status == "passed"), None)
     if pending is None:
+        if len(candidates) >= MAX_CANDIDATE_RUNS and candidates[-1].status == "failed":
+            raise candidate_execution_error(candidates[-1])
         pending = prepare_candidate(spec_id)
     if pending.status != "passed":
-        raise ValueError(
-            "Unable to produce a valid target-schema output after three attempts"
-        )
+        raise candidate_execution_error(pending)
     return approve_candidate(spec_id, pending.id, reviewer)
 
 

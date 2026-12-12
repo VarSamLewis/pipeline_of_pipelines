@@ -69,6 +69,7 @@ py-modules = [
     "models",
     "parser",
     "pipeline",
+    "pipeline_diagnostics",
     "request_audit",
     "sandbox_worker",
 ]
