@@ -8,6 +8,7 @@
     <p class="eyebrow">Mapping run</p>
     <h1>Review results</h1>
     <p class="muted">Inspect generated output, search individual tables, and download the complete CSV artifact.</p>
+    {% with workflow_step=4 %}{% include "partials/workflow_progress.html" %}{% endwith %}
   </header>
 
   <div class="mapping-layout">
@@ -59,7 +60,7 @@
       <p class="eyebrow">Result actions</p>
       <h2>Next action</h2>
       <p class="muted">Confirm when the generated output and validation results are ready for delivery.</p>
-      <form hx-post="/results/{{ run_id }}/confirm" hx-target="#results-action-result" hx-swap="innerHTML"><button class="btn btn-primary" type="submit">Confirm results</button></form>
+      <form hx-post="/results/{{ run_id }}/confirm" hx-target="#results-action-result" hx-swap="innerHTML"><button class="btn btn-primary" type="submit">Accept results</button></form>
       <form hx-post="/results/{{ run_id }}/reject" hx-target="#results-action-result" hx-swap="innerHTML"><button class="btn" type="submit">Return to mapping review</button></form>
       <div id="results-action-result" class="mapping-result"></div>
     </aside>

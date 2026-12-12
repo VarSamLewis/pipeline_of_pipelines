@@ -8,6 +8,7 @@
     <p class="eyebrow">Local UI preview</p>
     <h1>Review results</h1>
     <p class="muted">This page uses sample output only. No pipeline was executed.</p>
+    {% with workflow_step=4 %}{% include "partials/workflow_progress.html" %}{% endwith %}
   </header>
 
   <div class="mapping-layout">
@@ -16,8 +17,9 @@
         <h2>Run summary</h2>
         <div class="client-file-summary">
           <div><strong>Status</strong><span>Completed</span></div>
-          <div><strong>Output tables</strong><span>2</span></div>
-          <div><strong>Validation</strong><span>1 warning</span></div>
+          <div><strong>Output tables</strong><span>1 · customers</span></div>
+          <div><strong>Sample validation</strong><span>1 warning in 3 sample rows</span></div>
+          <div><strong>Review</strong><span id="results-review-state">Awaiting acceptance</span></div>
         </div>
       </section>
       <section class="card">
@@ -53,19 +55,36 @@
       </section>
       <section class="card warning-panel">
         <h2>Review item</h2>
-        <p>1 output row has no delivery region. Confirm whether this is acceptable before approving results.</p>
+        <p>1 of the 3 sample rows has no delivery region. Confirm whether this is acceptable before accepting results. Validation across all 1,248 rows is not available in this preview.</p>
+        <label for="accept-region-warning">
+          <input id="accept-region-warning" type="checkbox" onchange="updateAcceptance()">
+          I accept the missing delivery region and have reviewed the sample output.
+        </label>
       </section>
     </div>
     <aside class="mapping-summary card">
       <p class="eyebrow">Preview mode</p>
       <h2>Result actions</h2>
-      <p class="muted">These actions are visual previews only in local UI mode.</p>
-      <a class="btn btn-primary" href="/mapping">Create another mapping</a>
-      <a class="btn" href="/mapping/preview">Back to mapping preview</a>
+      <p class="muted">The mapping was reviewed before the run. Review its output and acknowledge the warning before accepting results.</p>
+      <button id="accept-results-button" class="btn btn-primary" type="button" onclick="acceptResults()" disabled>Accept results</button>
+      <p id="accept-results-status" class="muted" role="status">Accept results to return home. Acceptance is simulated in this local preview; nothing is saved or published.</p>
+      <a class="btn" href="/mapping/preview">Request changes to mapping</a>
+      <a class="btn" href="/mapping">Create another mapping</a>
     </aside>
   </div>
 </section>
 <script>
+let resultsAccepted = false;
+function updateAcceptance() {
+  document.getElementById('accept-results-button').disabled = resultsAccepted
+    || !document.getElementById('accept-region-warning').checked;
+}
+function acceptResults() {
+  if (resultsAccepted || !document.getElementById('accept-region-warning').checked) return;
+  resultsAccepted = true;
+  updateAcceptance();
+  window.location.assign('/');
+}
 function filterResults() {
   const query = document.getElementById('results-search-input').value.trim().toLowerCase();
   const column = document.getElementById('results-column-filter').value;

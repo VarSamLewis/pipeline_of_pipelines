@@ -8,6 +8,7 @@
     <p class="eyebrow">Mapping review · version {{ mapping.version }}</p>
     <h1>Review mapping</h1>
     <p class="muted">Review the proposed source, transformation, validation, and confidence for every target field.</p>
+    {% with workflow_step=2 %}{% include "partials/workflow_progress.html" %}{% endwith %}
   </header>
 
   <div class="mapping-layout">
@@ -95,7 +96,7 @@
       <p class="eyebrow">Mapping version {{ mapping.version }}</p><h2>Next action</h2>
       <p class="muted">Saved feedback is included when a revised proposal is generated.</p>
       <form hx-post="/mapping/{{ spec_id }}/rerun" hx-target="#mapping-result" hx-swap="innerHTML" hx-indicator="#rerun-progress"><button class="btn btn-primary" type="submit">Rerun mapping with feedback</button><span id="rerun-progress" class="htmx-indicator progress-indicator"><span class="spinner" aria-hidden="true"></span>Creating a revised proposal…</span></form>
-      <form hx-post="/mapping/{{ spec_id }}/confirm" hx-target="#mapping-result" hx-swap="innerHTML" hx-indicator="#mapping-progress"><button class="btn" type="submit">Run mapping</button><span id="mapping-progress" class="htmx-indicator progress-indicator"><span class="spinner" aria-hidden="true"></span>Generating and running…</span></form>
+      <form hx-post="/mapping/{{ spec_id }}/confirm" hx-target="#mapping-result" hx-swap="innerHTML" hx-indicator="#mapping-progress"><button class="btn" type="submit">Approve mapping and run</button><span id="mapping-progress" class="htmx-indicator progress-indicator"><span class="spinner" aria-hidden="true"></span>Generating and running…</span></form>
       <a class="btn" href="/mapping">Create another mapping</a><div id="mapping-result" class="mapping-result"></div>
     </aside>
   </div>

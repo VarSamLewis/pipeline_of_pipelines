@@ -8,12 +8,7 @@
     <p class="eyebrow">Create mapping</p>
     <h1>Choose data, then propose a mapping.</h1>
     <p class="muted">Every mapping is scoped to an organization and client. Source files remain immutable snapshots.</p>
-    <ol class="workflow-steps" aria-label="Mapping workflow">
-      <li><span>1</span> Workspace</li>
-      <li><span>2</span> Source files</li>
-      <li><span>3</span> Target schema</li>
-      <li><span>4</span> Review</li>
-    </ol>
+    {% with workflow_step=1 %}{% include "partials/workflow_progress.html" %}{% endwith %}
   </header>
 
   <form id="mapping-form" class="mapping-layout"
