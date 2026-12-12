@@ -572,8 +572,8 @@ resource "google_cloud_run_v2_service" "app" {
       }
       env {
         name = "CANDIDATE_WORKER_URL"
-        # Empty URL keeps the legacy server-side execution flow; the worker
-        # service exists but stays unwired until deliberately enabled.
+        # Script-only execution requires this URL. Leaving it empty disables
+        # pipeline execution; the deployment smoke check rejects that state.
         value = var.candidate_worker_enabled ? google_cloud_run_v2_service.candidate_worker.uri : ""
       }
       env {
