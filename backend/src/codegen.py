@@ -146,10 +146,10 @@ def generate_polars_script(
     mapping = {**mapping_spec, "target_schema_json": target_schema.model_dump()}
     proposal = call_mapping_llm(
         pipeline_generation_messages(mapping, mapping_filename),
-        model=get_settings().mapping_model,
+        model=get_settings().pipeline_model,
         api_key=key,
         base_url=provider,
-        timeout_seconds=30,
+        timeout_seconds=get_settings().pipeline_model_timeout_seconds,
     )
     return validate_script_proposal(proposal)
 

@@ -168,6 +168,40 @@ variable "max_instances" {
   default     = 10
 }
 
+variable "mapping_model" {
+  description = "Organization provider model ID used for mapping proposals."
+  type        = string
+  default     = "gpt-4o-mini"
+}
+
+variable "pipeline_model" {
+  description = "Organization provider model ID used for complete Python pipeline generation."
+  type        = string
+  default     = "gpt-6.2-sol"
+}
+
+variable "pipeline_repair_model" {
+  description = "Model ID used for pipeline repair attempts. Empty reuses pipeline_model."
+  type        = string
+  default     = ""
+}
+
+variable "pipeline_model_timeout_seconds" {
+  description = "Model-call timeout; capped to leave room for three attempts within the API request."
+  type        = number
+  default     = 90
+  validation {
+    condition     = var.pipeline_model_timeout_seconds >= 1 && var.pipeline_model_timeout_seconds <= 120 && floor(var.pipeline_model_timeout_seconds) == var.pipeline_model_timeout_seconds
+    error_message = "pipeline_model_timeout_seconds must be an integer between 1 and 120."
+  }
+}
+
+variable "embedding_model" {
+  description = "Embedding model ID; changing it requires compatible vector dimensions and re-embedding evidence."
+  type        = string
+  default     = "text-embedding-3-small"
+}
+
 variable "candidate_worker_enabled" {
   description = "Point the API at the isolated candidate worker. Keep false until the Cloud Run isolation checklist has been verified against a non-production deployment."
   type        = bool

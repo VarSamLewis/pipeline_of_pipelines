@@ -92,6 +92,39 @@ Manager, and verification steps.
 See [Clerk setup](docs/clerk.md) for Clerk dashboard, JWT template, CLI OAuth,
 GitHub environment, Secret Manager, and verification steps.
 
+## Model selection by stage
+
+Model IDs are deployment-wide environment settings, not UI settings. Organizations
+still supply their provider URL and API key; the selected model IDs must be
+available at that OpenAI-compatible endpoint.
+
+| Stage | Environment variable | Default |
+| --- | --- | --- |
+| Mapping proposals | `MAPPING_MODEL` | `gpt-4o-mini` |
+| Initial Python generation | `PIPELINE_MODEL` | `gpt-6.2-sol` |
+| Python repair attempts | `PIPELINE_REPAIR_MODEL` | Reuses `PIPELINE_MODEL` |
+| Evidence embeddings | `EMBEDDING_MODEL` | `text-embedding-3-small` |
+
+`PIPELINE_MODEL_TIMEOUT_SECONDS` defaults to 90 seconds (allowed range 1–120),
+leaving room for three generation attempts and isolated worker execution within
+the 600-second Cloud Run API request timeout. Mapping proposals keep their
+existing timeout.
+GPT-5/6 model requests use `reasoning_effort=medium` and omit the legacy
+`temperature` parameter; GPT-4.x requests retain the existing sampling behavior.
+Pipeline candidate records and failure logs retain the selected model and stage.
+All model calls remain in the main app; model settings and credentials are not
+passed to the worker.
+
+Terraform exposes matching `mapping_model`, `pipeline_model`,
+`pipeline_repair_model`, `embedding_model` and `pipeline_model_timeout_seconds`
+variables. Development explicitly uses `gpt-6.2-sol` for generation and repair.
+`gpt-6.3-astra` can be selected for either code stage if available on the provider;
+its listed OpenAI token rates are four times Sol's. See the current
+[model catalog](https://developers.openai.com/api/docs/models) before changing IDs.
+Deploy/restart the API to apply changes. Changing the embedding model requires
+compatible vector dimensions and re-embedding existing evidence; this change
+does not alter the embedding model.
+
 ## Running the server
 
 Organizations add their own OpenAI-compatible API key through Settings before

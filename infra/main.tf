@@ -511,7 +511,7 @@ resource "google_cloud_run_v2_service" "app" {
 
   template {
     service_account = google_service_account.runtime.email
-    timeout         = "300s"
+    timeout         = "600s"
     labels          = local.labels
 
     scaling {
@@ -569,6 +569,26 @@ resource "google_cloud_run_v2_service" "app" {
       env {
         name  = "GCS_BUCKET"
         value = google_storage_bucket.artifacts.name
+      }
+      env {
+        name  = "MAPPING_MODEL"
+        value = var.mapping_model
+      }
+      env {
+        name  = "PIPELINE_MODEL"
+        value = var.pipeline_model
+      }
+      env {
+        name  = "PIPELINE_REPAIR_MODEL"
+        value = var.pipeline_repair_model
+      }
+      env {
+        name  = "PIPELINE_MODEL_TIMEOUT_SECONDS"
+        value = tostring(var.pipeline_model_timeout_seconds)
+      }
+      env {
+        name  = "EMBEDDING_MODEL"
+        value = var.embedding_model
       }
       env {
         name = "CANDIDATE_WORKER_URL"

@@ -70,6 +70,26 @@ The workflows use `environments/dev.tfvars` and `environments/prod.tfvars`,
 with their matching backend files. The immutable container image is the only
 value overridden by the workflow.
 
+## Stage-specific model configuration
+
+Set `mapping_model`, `pipeline_model`, `pipeline_repair_model` and `embedding_model`
+in the environment tfvars. These become API environment variables only; the
+candidate worker receives neither provider credentials nor model configuration.
+An empty repair model reuses the generation model. Pipeline generation/repair
+default to `gpt-6.2-sol`, while mapping proposals remain on `gpt-4o-mini` and embeddings
+remain on `text-embedding-3-small`. Development pins the code-stage choices
+explicitly in `environments/dev.tfvars`.
+
+Model IDs must be supported by the organization-configured OpenAI-compatible
+provider and the chat-completions request with JSON response format. GPT-5/6
+requests use medium reasoning effort without temperature; other model IDs retain
+the existing temperature parameter. `pipeline_model_timeout_seconds` defaults to
+90 and accepts integers from 1–120. The API request timeout is 600 seconds and
+candidate leases last 900 seconds, leaving room for reasoning, retries and worker
+calls. Worker execution limits remain unchanged.
+Review model pricing/access before rollout. No live provider access is verified
+by Terraform, and no embedding re-index is performed automatically.
+
 ## Candidate worker network permissions
 
 The candidate worker runs model-authored transformation code in a

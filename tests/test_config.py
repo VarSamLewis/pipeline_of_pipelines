@@ -6,6 +6,55 @@ import pytest
 from config import Settings  # noqa: E402
 
 
+def test_default_models_keep_mapping_small_and_pipeline_large(tmp_path) -> None:
+    settings = Settings.from_env({}, project_root=tmp_path)
+    assert settings.mapping_model == "gpt-4o-mini"
+    assert settings.pipeline_model == "gpt-6.2-sol"
+    assert settings.pipeline_repair_model == "gpt-6.2-sol"
+    assert settings.embedding_model == "text-embedding-3-small"
+    assert settings.pipeline_model_timeout_seconds == 90
+
+
+def test_stage_models_are_independent(tmp_path) -> None:
+    settings = Settings.from_env(
+        {
+            "MAPPING_MODEL": "mapping-model",
+            "PIPELINE_MODEL": "generation-model",
+            "PIPELINE_REPAIR_MODEL": "repair-model",
+            "EMBEDDING_MODEL": "embedding-model",
+            "PIPELINE_MODEL_TIMEOUT_SECONDS": "40",
+        },
+        project_root=tmp_path,
+    )
+    assert settings.mapping_model == "mapping-model"
+    assert settings.pipeline_model == "generation-model"
+    assert settings.pipeline_repair_model == "repair-model"
+    assert settings.embedding_model == "embedding-model"
+    assert settings.pipeline_model_timeout_seconds == 40
+
+
+@pytest.mark.parametrize("repair_model", ["", "   "])
+def test_empty_repair_model_reuses_generation_model(
+    tmp_path, repair_model: str
+) -> None:
+    settings = Settings.from_env(
+        {
+            "PIPELINE_MODEL": "custom-code-model",
+            "PIPELINE_REPAIR_MODEL": repair_model,
+        },
+        project_root=tmp_path,
+    )
+    assert settings.pipeline_repair_model == "custom-code-model"
+
+
+@pytest.mark.parametrize("timeout", ["0", "-1", "121"])
+def test_pipeline_timeout_preserves_request_budget(tmp_path, timeout: str) -> None:
+    with pytest.raises(ValueError, match="between 1 and 120"):
+        Settings.from_env(
+            {"PIPELINE_MODEL_TIMEOUT_SECONDS": timeout}, project_root=tmp_path
+        )
+
+
 def _production_env(**overrides: str) -> dict[str, str]:
     """A minimal valid production environment."""
     env = {
