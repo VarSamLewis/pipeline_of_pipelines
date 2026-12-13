@@ -94,6 +94,12 @@ def safe_worker_error(result: CandidateResult) -> dict[str, Any]:
             "A referenced column was not found; "
             "check the catalog and column references."
         )
+    elif failure_type == "FileNotFoundError":
+        message = (
+            "A referenced path was not found. For source reads, join --source-folder "
+            "with runtime_source_manifest.runtime_filename from mapping.json. "
+            "Do not use bare filenames or assume Excel inputs are CSV files."
+        )
     elif failure_type in {"SchemaError", "InvalidOperationError"}:
         message = "An operation does not match the data schema; check types and casts."
     elif failure_type == "TimeoutError":
@@ -106,6 +112,7 @@ def safe_worker_error(result: CandidateResult) -> dict[str, Any]:
         "type": failure_type,
         "phase": result.execution_phase,
         "line": result.script_line,
+        "frames": [line for line in result.script_frames if line > 0],
         "return_code": result.return_code,
         "message": message,
     }
@@ -119,12 +126,24 @@ def runtime_error_feedback(
     """Main-app repair guidance derived from safe worker fields and its own draft."""
     details = safe_worker_error(result)
     feedback = "Worker runtime diagnostic: " + json.dumps(details)
-    if result.script_line:
-        feedback += "\nPrevious generated code near the error:\n" + _code_excerpt(
-            script,
-            result.script_line,
-            secret,
+    lines = list(
+        dict.fromkeys(
+            [
+                *result.script_frames[-3:],
+                *([result.script_line] if result.script_line else []),
+            ]
         )
+    )
+    for line in lines:
+        if line > 0:
+            feedback += (
+                f"\nPrevious generated code near script line {line}:\n"
+                + _code_excerpt(
+                    script,
+                    line,
+                    secret,
+                )
+            )
     return feedback
 
 

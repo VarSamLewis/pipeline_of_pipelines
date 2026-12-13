@@ -312,6 +312,70 @@ destination = Path(os.sys.argv[os.sys.argv.index('--output-folder') + 1])
     assert failure.json()["return_code"] == 1
 
 
+def test_runtime_manifest_repairs_missing_file_and_publishes(
+    client: TestClient,
+    registered_client: dict,
+    client_with_schema: dict,
+    ingested_batch: dict,
+    mock_openai: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import adaptive_pipeline
+    from sandbox_worker import CandidateRequest, CandidateResult, _execute
+
+    _enable_worker(monkeypatch)
+    monkeypatch.setenv("SANDBOX_WORKER", "true")
+    spec_id = _approved_spec(
+        client, registered_client, client_with_schema, ingested_batch
+    )
+    broken = _SCRIPT.replace(
+        "next(args.source_folder.glob('*_data.csv'))", "args.source_folder / 'data.csv'"
+    )
+    repaired = _SCRIPT.replace(
+        "import argparse", "import argparse\nimport json"
+    ).replace(
+        "next(args.source_folder.glob('*_data.csv'))",
+        "args.source_folder / json.loads(Path(__file__).with_name('mapping.json')"
+        ".read_text())['runtime_source_manifest'][0]['runtime_filename']",
+    )
+    prompts = []
+    previews = []
+    filenames = []
+
+    def propose(messages: list[dict[str, str]], **_kwargs: object) -> dict:
+        prompts.append(messages[-1]["content"])
+        assert "runtime_source_manifest" in prompts[-1]
+        if len(prompts) == 2:
+            assert "FileNotFoundError" in prompts[-1]
+            assert "runtime_source_manifest.runtime_filename" in prompts[-1]
+        return {"script": broken if len(prompts) == 1 else repaired}
+
+    def preview(script: str, mapping: dict, sources: dict) -> CandidateResult:
+        manifest_names = [
+            item["runtime_filename"] for item in mapping["runtime_source_manifest"]
+        ]
+        assert manifest_names == sorted(sources)
+        filenames[:] = manifest_names
+        result = _execute(
+            CandidateRequest(script=script, mapping=mapping, sources=sources)
+        )
+        previews.append(result)
+        return result
+
+    monkeypatch.setattr(adaptive_pipeline, "call_mapping_llm", propose)
+    monkeypatch.setattr(adaptive_pipeline, "_request_preview", preview)
+    response = client.post(f"/mapping-specs/{spec_id}/execute")
+    assert response.status_code == 200, response.text
+    assert len(previews) == 2
+    assert previews[0].failure_type == "FileNotFoundError"
+    assert previews[1].passed
+    assert "Alice" in client.get(f"/output-folders/{spec_id}/results.csv").text
+    published = client.get(f"/output-folders/{spec_id}/mapping.json").json()
+    assert published["runtime_source_manifest"][0]["runtime_filename"] == filenames[0]
+    assert published["runtime_source_manifest"][0]["original_filename"] == "data.csv"
+    assert published["runtime_source_manifest"][0]["file_type"] == "csv"
+
+
 def test_three_candidate_previews_publish_transparently(
     client: TestClient,
     registered_client: dict,

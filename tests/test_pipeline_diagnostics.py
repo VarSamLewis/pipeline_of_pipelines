@@ -118,6 +118,28 @@ def test_known_safe_python_runtime_message_is_preserved() -> None:
     assert safe_worker_error(result)["message"] == "'Expr' object is not subscriptable"
 
 
+def test_missing_file_feedback_shows_caller_and_manifest_guidance() -> None:
+    from sandbox_worker import CandidateResult
+
+    result = CandidateResult(
+        passed=False,
+        failure_type="FileNotFoundError",
+        failure_message="private source path with sensitive-data.csv",
+        script_line=2,
+        script_frames=[5, 2],
+        execution_phase="execution",
+    )
+    script = (
+        "def read(path):\n    return open(path)\n\n"
+        "def main():\n    read('invented.csv')\n"
+    )
+    feedback = runtime_error_feedback(result, script)
+    assert "runtime_source_manifest.runtime_filename" in feedback
+    assert "5:     read('invented.csv')" in feedback
+    assert "2:     return open(path)" in feedback
+    assert "sensitive-data.csv" not in feedback
+
+
 def test_database_parameters_are_not_logged() -> None:
     details = failure_details("candidate_recording", RuntimeError("SQL: Alice,12345"))
     assert details["http_status"] == 500

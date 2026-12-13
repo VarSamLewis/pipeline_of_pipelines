@@ -189,7 +189,11 @@ def test_candidate_revises_script_and_retains_attempts(
     settings = replace(adaptive.get_settings(), candidate_worker_url="http://worker")
     monkeypatch.setattr(adaptive, "get_settings", lambda: settings)
     monkeypatch.setattr(adaptive, "load_mapping_spec", lambda _: mapping)
-    monkeypatch.setattr(adaptive, "_source_snapshots", lambda _: ({"input": ""}, {}))
+    source_id = uuid.uuid4()
+    source_name = f"{source_id}_input.csv"
+    monkeypatch.setattr(
+        adaptive, "_source_snapshots", lambda _: ({source_name: ""}, {})
+    )
 
     @contextmanager
     def session():
@@ -280,7 +284,16 @@ def test_candidate_revises_script_and_retains_attempts(
     repeated = failure.endswith("_repeat")
     assert result.status == ("failed" if repeated else "passed")
     assert result.mode == "script"
-    assert result.plan == mapping
+    assert {key: result.plan[key] for key in mapping} == mapping
+    assert result.plan["runtime_source_manifest"] == [
+        {
+            "runtime_filename": source_name,
+            "raw_file_id": str(source_id),
+            "original_filename": "input.csv",
+            "file_type": "csv",
+        }
+    ]
+    assert source_name in prompts[0][1]["content"]
     assert candidates[0].status == "failed"
     expected_stages = {
         "execution": "worker_execution",

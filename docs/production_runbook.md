@@ -157,6 +157,15 @@ call. Arbitrary stderr and runtime values remain excluded from logs/model prompt
 API-side output checks use trusted `not_null`, `unique` and `positive` operations;
 custom Python test strings fail validation instead of being evaluated.
 
+For `FileNotFoundError`, inspect `worker_error.frames` and the retained draft's
+caller lines, not just the deepest helper line. Each candidate mapping includes
+`runtime_source_manifest` derived from the actual snapshot keys, with runtime
+filename, original filename, raw-file ID and file type. It is supplied to every
+generation/repair call, the worker's `mapping.json` and the published mapping.
+Input paths must join `--source-folder` with `runtime_filename`; uploading a
+workbook does not create CSV copies. Missing-file repair feedback repeats this
+contract without forwarding private paths from worker stderr.
+
 The limit is three **generation attempts**, not three worker executions. Syntax
 failures consume no worker execution. Repeating an identical script and identical
 failure stops repair early; `stop_reason: duplicate_failure` and `duplicate_of`

@@ -48,6 +48,7 @@ class CandidateResult(BaseModel):
     failure_type: str | None = None
     failure_message: str | None = Field(default=None, max_length=2000)
     script_line: int | None = Field(default=None, ge=1)
+    script_frames: list[int] = Field(default_factory=list, max_length=8)
     execution_phase: (
         Literal["worker_setup", "execution", "output_collection"] | None
     ) = None
@@ -184,6 +185,7 @@ def _execute(request: CandidateRequest) -> CandidateResult:
                     else None
                 ),
                 script_line=int(lines[-1]) if lines else None,
+                script_frames=[int(line) for line in lines[-8:]],
                 execution_phase="execution",
                 return_code=return_code,
             )

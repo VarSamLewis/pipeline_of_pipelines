@@ -283,6 +283,18 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
         )
     mapping = load_mapping_spec(spec_id)
     sources, hashes = _source_snapshots(mapping)
+    runtime_mapping = {
+        **mapping,
+        "runtime_source_manifest": [
+            {
+                "runtime_filename": name,
+                "raw_file_id": name.split("_", 1)[0],
+                "original_filename": name.split("_", 1)[-1],
+                "file_type": Path(name).suffix.lower().lstrip("."),
+            }
+            for name in sorted(sources)
+        ],
+    }
     with get_session() as session:
         spec = get_mapping_spec(session, spec_id)
         client = session.get(Client, spec.client_id) if spec else None
@@ -305,7 +317,7 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
         try:
             proposal = call_mapping_llm(
                 pipeline_generation_messages(
-                    mapping, "mapping.json", feedback, previous_script
+                    runtime_mapping, "mapping.json", feedback, previous_script
                 ),
                 model=get_settings().mapping_model,
                 api_key=key,
@@ -316,7 +328,7 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
             script = script_from_proposal(proposal)
             previous_script = script
             candidate.script = script
-            candidate.plan = mapping
+            candidate.plan = runtime_mapping
             candidate.mode = "script"
             candidate.source_hashes = hashes
             stage = "script_storage"
@@ -326,7 +338,7 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
             stage = "script_validation"
             validate_script_proposal(proposal)
             stage = "worker_execution"
-            preview = _request_preview(script, mapping, sources)
+            preview = _request_preview(script, runtime_mapping, sources)
             if not preview.passed:
                 raise PreviewExecutionError(
                     preview.error or "Candidate failed in worker",
