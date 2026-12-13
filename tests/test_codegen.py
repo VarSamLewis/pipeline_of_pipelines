@@ -304,7 +304,9 @@ def test_candidate_revises_script_and_retains_attempts(
     }
     assert candidates[0].result["stage"] == expected_stages[failure]
     assert "# revision 1" in prompts[1][1]["content"]
-    assert "private row" not in str(prompts)
+    assert ("private row" in str(prompts)) == (
+        failure in {"execution", "execution_repeat"}
+    )
     expected_feedback = {
         "execution": "TypeError",
         "validation": "records.id.not_null",

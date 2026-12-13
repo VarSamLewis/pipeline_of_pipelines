@@ -113,9 +113,10 @@ sequenceDiagram
   access. Deployment must deny outbound traffic, use an unprivileged service
   account and avoid reusing containers after execution. Python resource limits
   alone are not a security sandbox.
-- **Model feedback:** candidate-generation requests exclude raw source rows and
-  worker stdout/stderr. Retries receive previous code, a failure category and
-  supported failed-check names. Initial mapping proposals can include retrieved
+- **Model feedback:** retries receive previous code, worker locations and the
+  complete worker error/traceback with credentials redacted, not a generic error
+  category. Source files are not attached, but errors can contain source values
+  rendered by libraries. Initial mapping proposals can include retrieved
   source evidence; that is a separate provider interaction.
 - **Review:** the normal run action publishes the first validated candidate under
   the mapping approver's identity. Explicit candidate-review endpoints also exist;
