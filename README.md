@@ -184,7 +184,8 @@ The API is then available at `http://127.0.0.1:8000`. Visit
    **Script-only generation:** the model writes the complete Python pipeline;
    there is no structured transformation-plan compiler or plan-mode fallback.
    Each revision receives the approved mapping, schema, previous code and
-   sanitized repair feedback (never source rows or raw worker stderr). The main
+   complete worker error messages and tracebacks with credentials redacted. Error
+   text can include values rendered by runtime libraries. The main
    app checks response size and Python syntax only; it does not execute generated
    code or run lint/type-check gates. Rejected syntax drafts are retained in blob
    storage, and repair feedback includes their line/column and nearby code.

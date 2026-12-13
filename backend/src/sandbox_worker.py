@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal
@@ -46,7 +47,7 @@ class CandidateResult(BaseModel):
     passed: bool
     error: str | None = None
     failure_type: str | None = None
-    failure_message: str | None = Field(default=None, max_length=2000)
+    failure_message: str | None = None
     script_line: int | None = Field(default=None, ge=1)
     script_frames: list[int] = Field(default_factory=list, max_length=8)
     execution_phase: (
@@ -79,11 +80,12 @@ def execute_candidate(request: CandidateRequest) -> JSONResponse:
         result = _execute(request)
     except HTTPException:
         raise  # Rejected before any candidate code ran.
-    except Exception:
+    except Exception as exc:
         result = CandidateResult(
             passed=False,
-            error="Worker could not finish preview",
-            failure_type="WorkerError",
+            error=traceback.format_exc(),
+            failure_type=type(exc).__name__,
+            failure_message=str(exc),
             execution_phase="worker_setup",
         )
     return JSONResponse(result.model_dump(), background=BackgroundTask(_exit_worker))
@@ -166,13 +168,19 @@ def _execute(request: CandidateRequest) -> CandidateResult:
         with suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
         if return_code:
-            # The caller never forwards stderr or source rows to the LLM.
-            error = (root / "stderr").read_text(errors="replace")[-4000:]
-            exceptions = re.findall(
-                r"(?m)^([\w.]+(?:Error|Exception)):\s*([^\n]*)", error
+            # The process file-size limit bounds stderr. Preserve the full
+            # traceback and multi-line exception message for main-app repair.
+            error = (root / "stderr").read_text(errors="replace")
+            exceptions = list(
+                re.finditer(
+                    r"(?m)^([\w.]+(?:Error|Exception)):[ \t]*(.*)$",
+                    error,
+                )
             )
             failure_type = (
-                exceptions[-1][0].rsplit(".", 1)[-1] if exceptions else "ProcessError"
+                exceptions[-1].group(1).rsplit(".", 1)[-1]
+                if exceptions
+                else "ProcessError"
             )
             lines = re.findall(r'File "[^"\n]*[/\\]pipeline\.py", line (\d+)', error)
             return CandidateResult(
@@ -180,7 +188,9 @@ def _execute(request: CandidateRequest) -> CandidateResult:
                 error=f"Exit {return_code}: {error}",
                 failure_type=failure_type,
                 failure_message=(
-                    exceptions[-1][1].replace(str(root), "<workdir>")[:2000]
+                    error[exceptions[-1].start(2) :]
+                    .rstrip()
+                    .replace(str(root), "<workdir>")
                     if exceptions
                     else None
                 ),

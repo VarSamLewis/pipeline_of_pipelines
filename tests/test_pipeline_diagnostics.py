@@ -1,4 +1,4 @@
-"""Stage-aware failures explain what broke without leaking secrets or rows."""
+"""Stage-aware failures preserve complete repair errors and redact credentials."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def test_provider_errors_keep_detail_but_redact_credentials() -> None:
         assert secret not in details["diagnostic"]
 
 
-def test_worker_stderr_and_csv_rows_are_not_logged() -> None:
+def test_worker_error_is_preserved_while_csv_parser_details_remain_separate() -> None:
     from adaptive_pipeline import PreviewExecutionError
 
     error = PreviewExecutionError("sensitive row: Alice,12345", "ComputeError")
@@ -42,7 +42,7 @@ def test_worker_stderr_and_csv_rows_are_not_logged() -> None:
     output = failure_details("output_validation", RuntimeError("Alice,12345"))
     assert worker["error_type"] == "ComputeError"
     assert worker["worker_requested"] is True
-    assert "Alice" not in str(worker)
+    assert "sensitive row: Alice,12345" in worker["diagnostic"]
     assert "Alice" not in str(output)
 
 
@@ -77,7 +77,7 @@ def test_syntax_feedback_redacts_secrets_in_nearby_code() -> None:
     assert "[REDACTED]" in feedback
 
 
-def test_runtime_feedback_uses_structured_locations_not_private_stderr() -> None:
+def test_runtime_feedback_preserves_actual_message_and_full_traceback() -> None:
     from adaptive_pipeline import PreviewExecutionError
     from sandbox_worker import CandidateResult
 
@@ -95,14 +95,14 @@ def test_runtime_feedback_uses_structured_locations_not_private_stderr() -> None
     assert '"line": 2' in feedback
     assert '"phase": "execution"' in feedback
     assert "2: value = frame['missing']" in feedback
-    assert "Alice" not in feedback
-    assert "Traceback" not in feedback
+    assert "Alice,12345" in feedback
+    assert "Traceback with private row Alice,12345" in feedback
     details = failure_details(
         "worker_execution",
         PreviewExecutionError(result.error or "", "KeyError", result),
     )
     assert details["worker_error"]["line"] == 2
-    assert "Alice" not in str(details)
+    assert details["worker_error"]["message"] == "'Alice,12345'"
 
 
 def test_known_safe_python_runtime_message_is_preserved() -> None:
@@ -118,7 +118,7 @@ def test_known_safe_python_runtime_message_is_preserved() -> None:
     assert safe_worker_error(result)["message"] == "'Expr' object is not subscriptable"
 
 
-def test_missing_file_feedback_shows_caller_and_manifest_guidance() -> None:
+def test_missing_file_feedback_shows_actual_path_and_caller() -> None:
     from sandbox_worker import CandidateResult
 
     result = CandidateResult(
@@ -134,10 +134,58 @@ def test_missing_file_feedback_shows_caller_and_manifest_guidance() -> None:
         "def main():\n    read('invented.csv')\n"
     )
     feedback = runtime_error_feedback(result, script)
-    assert "runtime_source_manifest.runtime_filename" in feedback
     assert "5:     read('invented.csv')" in feedback
     assert "2:     return open(path)" in feedback
-    assert "sensitive-data.csv" not in feedback
+    assert "private source path with sensitive-data.csv" in feedback
+
+
+def test_full_multiline_error_reaches_feedback_and_user_without_truncation() -> None:
+    from sandbox_worker import CandidateResult
+
+    message = (
+        'unable to find column "2024-Q1"; valid columns: ["period", "record_id"]\n'
+        + "Resolved plan context\n" * 250
+        + "IMPORTANT FINAL DETAIL org-secret"
+    )
+    result = CandidateResult(
+        passed=False,
+        failure_type="ColumnNotFoundError",
+        failure_message=message,
+        error="Traceback (most recent call last):\n" + message,
+        script_line=25,
+    )
+    feedback = runtime_error_feedback(result, "# draft\n", "org-secret")
+    assert 'unable to find column "2024-Q1"' in feedback
+    assert 'valid columns: ["period", "record_id"]' in feedback
+    assert "IMPORTANT FINAL DETAIL [REDACTED]" in feedback
+    assert "org-secret" not in feedback
+    candidate = SimpleNamespace(
+        id=uuid.uuid4(),
+        mapping_spec_id=uuid.uuid4(),
+        attempt=3,
+        result={
+            "stage": "worker_execution",
+            "diagnostic": safe_worker_error(result, "org-secret")["message"],
+        },
+    )
+    summary = str(candidate_execution_error(candidate))
+    assert "IMPORTANT FINAL DETAIL [REDACTED]" in summary
+    assert "org-secret" not in summary
+
+
+def test_full_worker_traceback_redacts_credentials() -> None:
+    from sandbox_worker import CandidateResult
+
+    result = CandidateResult(
+        passed=False,
+        failure_type="RuntimeError",
+        failure_message="org-secret",
+        error="Traceback: org-secret Authorization: Bearer abc123",
+    )
+    feedback = runtime_error_feedback(result, "", "org-secret")
+    assert "org-secret" not in feedback
+    assert "abc123" not in feedback
+    assert "[REDACTED]" in feedback
 
 
 def test_database_parameters_are_not_logged() -> None:

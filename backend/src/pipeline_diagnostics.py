@@ -37,7 +37,12 @@ class PipelineExecutionError(ValueError):
         self.status_code = status_code
 
 
-def safe_error_text(message: str, secret: str | None = None) -> str:
+def safe_error_text(
+    message: str,
+    secret: str | None = None,
+    *,
+    limit: int | None = 2000,
+) -> str:
     """Redact known credentials without logging provider request/response objects."""
     if secret:
         message = message.replace(secret, "[REDACTED]")
@@ -48,7 +53,7 @@ def safe_error_text(message: str, secret: str | None = None) -> str:
         r"\1[REDACTED]",
         message,
     )
-    return message[:2000]
+    return message[:limit] if limit is not None else message
 
 
 def _code_excerpt(script: str, line_number: int, secret: str | None) -> str:
@@ -76,45 +81,27 @@ def syntax_error_feedback(
     )
 
 
-def safe_worker_error(result: CandidateResult) -> dict[str, Any]:
-    """Forward locations and known-safe messages, not arbitrary runtime/source text."""
+def safe_worker_error(
+    result: CandidateResult,
+    secret: str | None = None,
+) -> dict[str, Any]:
+    """Keep the actual worker exception message, redacting credentials only."""
     failure_type = result.failure_type or "ProcessError"
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,79}", failure_type):
         failure_type = "ProcessError"
-    message = "Runtime error details are retained for authorized review."
-    if failure_type == "TypeError" and re.fullmatch(
-        r"'(?:Expr|DataFrame|Series|LazyFrame|str|int|float|list|dict|"
-        r"NoneType|bool|tuple)' "
-        r"object is not (?:subscriptable|callable|iterable)",
-        result.failure_message or "",
-    ):
-        message = result.failure_message or message
-    elif failure_type == "ColumnNotFoundError":
-        message = (
-            "A referenced column was not found; "
-            "check the catalog and column references."
-        )
-    elif failure_type == "FileNotFoundError":
-        message = (
-            "A referenced path was not found. For source reads, join --source-folder "
-            "with runtime_source_manifest.runtime_filename from mapping.json. "
-            "Do not use bare filenames or assume Excel inputs are CSV files."
-        )
-    elif failure_type in {"SchemaError", "InvalidOperationError"}:
-        message = "An operation does not match the data schema; check types and casts."
-    elif failure_type == "TimeoutError":
-        message = "The generated script exceeded its execution time limit."
-    elif failure_type == "MissingOutputError":
-        message = "The generated script produced no CSV output."
-    elif failure_type == "OutputLimitError":
-        message = "The generated script exceeded the output size limit."
     return {
         "type": failure_type,
         "phase": result.execution_phase,
         "line": result.script_line,
         "frames": [line for line in result.script_frames if line > 0],
         "return_code": result.return_code,
-        "message": message,
+        "message": safe_error_text(
+            result.failure_message
+            or result.error
+            or "Worker returned no error details.",
+            secret,
+            limit=None,
+        ),
     }
 
 
@@ -123,9 +110,15 @@ def runtime_error_feedback(
     script: str,
     secret: str | None = None,
 ) -> str:
-    """Main-app repair guidance derived from safe worker fields and its own draft."""
-    details = safe_worker_error(result)
+    """Give the main-app model the complete worker error, not a paraphrase."""
+    details = safe_worker_error(result, secret)
     feedback = "Worker runtime diagnostic: " + json.dumps(details)
+    if result.error:
+        feedback += "\nFull worker error / traceback:\n" + safe_error_text(
+            result.error,
+            secret,
+            limit=None,
+        )
     lines = list(
         dict.fromkeys(
             [
@@ -150,7 +143,7 @@ def runtime_error_feedback(
 def failure_details(
     stage: str, exc: Exception, secret: str | None = None
 ) -> dict[str, Any]:
-    """Keep exact safe pre-execution errors; never log worker stderr or CSV rows."""
+    """Keep actual worker messages and locations, with credentials redacted."""
     status, description = _STAGES.get(stage, (500, "processing the pipeline request"))
     failure_type = str(getattr(exc, "failure_type", type(exc).__name__))
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,79}", failure_type):
@@ -158,10 +151,7 @@ def failure_details(
     if stage == "model_generation" and "timeout" in type(exc).__name__.lower():
         status = 504
     if stage == "worker_execution":
-        error = (
-            f"Worker execution failed ({failure_type}); "
-            "stderr retained in candidate diagnostics."
-        )
+        error = safe_error_text(str(exc), secret, limit=None)
     elif stage == "output_validation" and not isinstance(exc, ValueError):
         error = (
             f"Could not read or validate output ({failure_type}); "
@@ -196,11 +186,11 @@ def failure_details(
         }
     worker_result = getattr(exc, "worker_result", None)
     if stage == "worker_execution" and worker_result is not None:
-        details["worker_error"] = safe_worker_error(worker_result)
-        details["diagnostic"] += (
-            f" Phase: {worker_result.execution_phase or 'unknown'}, "
-            f"script line: {worker_result.script_line or 'unknown'}. "
-            f"{details['worker_error']['message']}"
+        details["worker_error"] = safe_worker_error(worker_result, secret)
+        details["diagnostic"] = (
+            f"{failure_type}: {details['worker_error']['message']}\n"
+            f"Phase: {worker_result.execution_phase or 'unknown'}, "
+            f"script line: {worker_result.script_line or 'unknown'}."
         )
     return details
 
@@ -248,9 +238,7 @@ def candidate_execution_error(candidate: Any) -> PipelineExecutionError:
         message += (
             "The returned files could not be read or did not pass output checks. "
         )
-    diagnostic = str(result.get("diagnostic", "See retained candidate diagnostics"))[
-        :500
-    ]
+    diagnostic = str(result.get("diagnostic", "See retained candidate diagnostics"))
     message += (
         f"Diagnostic: {diagnostic}. "
         f"Reference: mapping {candidate.mapping_spec_id}, candidate {candidate.id}. "

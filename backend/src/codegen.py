@@ -105,7 +105,8 @@ def pipeline_generation_messages(
                 f"Approved mapping and schema:\n{json.dumps(mapping, default=str)}\n"
                 f"Previous script:\n{previous_script}\n"
                 f"Previous attempt failure category: {feedback}. "
-                "No raw source data is included."
+                "Source files are not attached. Worker error messages and tracebacks "
+                "may contain values rendered by runtime libraries."
             ),
         },
     ]

@@ -204,13 +204,17 @@ def test_mapping_error_http_status_is_preserved_in_audit_logs(
     monkeypatch.setattr(REQUEST_AUDIT_LOGGER, "handlers", [caplog.handler])
 
     def fail(*_args: object, **_kwargs: object) -> None:
-        raise PipelineExecutionError("Actionable pipeline failure", status)
+        raise PipelineExecutionError(
+            "Actionable pipeline failure\n" + "context\n" * 400 + "FINAL ERROR DETAIL",
+            status,
+        )
 
     monkeypatch.setattr(ui, "execute_candidate", fail)
     response = client.post(f"/mapping/{spec_id}/confirm")
     assert response.status_code == status
     assert response.headers["X-Pipeline-Error"] == "true"
     assert "Actionable pipeline failure" in response.text
+    assert "FINAL ERROR DETAIL" in response.text
     audit = json.loads(caplog.records[-1].message)
     assert audit["status_code"] == status
 
@@ -312,6 +316,48 @@ destination = Path(os.sys.argv[os.sys.argv.index('--output-folder') + 1])
     assert failure.json()["return_code"] == 1
 
 
+def test_worker_setup_error_preserves_actual_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sandbox_worker
+
+    def failed_setup(*_args: object) -> None:
+        raise OSError("Temporary worker storage unavailable")
+
+    monkeypatch.setattr(sandbox_worker, "_execute", failed_setup)
+    monkeypatch.setattr(sandbox_worker, "_exit_worker", lambda: None)
+    response = TestClient(sandbox_worker.app).post(
+        "/execute",
+        json={"script": "pass", "mapping": {}, "sources": {}},
+    )
+    result = response.json()
+    assert result["failure_type"] == "OSError"
+    assert result["failure_message"] == "Temporary worker storage unavailable"
+    assert "Traceback" in result["error"]
+    assert result["execution_phase"] == "worker_setup"
+
+
+def test_worker_preserves_full_multiline_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sandbox_worker import CandidateRequest, _execute
+
+    # _execute is a worker-only entry point; this test runs synthetic code only.
+    monkeypatch.setenv("SANDBOX_WORKER", "true")
+    message = "first line\n" + "context\n" * 1000 + "FINAL ERROR DETAIL"
+    result = _execute(
+        CandidateRequest(
+            script=f"raise RuntimeError({message!r})",
+            mapping={},
+            sources={
+                f"{uuid.uuid4()}_input.csv": base64.b64encode(b"id\n1\n").decode()
+            },
+        )
+    )
+    assert result.failure_type == "RuntimeError"
+    assert result.failure_message == message
+    assert result.error is not None and "Traceback" in result.error
+    assert "FINAL ERROR DETAIL" in result.error
+
+
 def test_runtime_manifest_repairs_missing_file_and_publishes(
     client: TestClient,
     registered_client: dict,
@@ -347,7 +393,8 @@ def test_runtime_manifest_repairs_missing_file_and_publishes(
         assert "runtime_source_manifest" in prompts[-1]
         if len(prompts) == 2:
             assert "FileNotFoundError" in prompts[-1]
-            assert "runtime_source_manifest.runtime_filename" in prompts[-1]
+            assert "data.csv" in prompts[-1]
+            assert "Full worker error / traceback:" in prompts[-1]
         return {"script": broken if len(prompts) == 1 else repaired}
 
     def preview(script: str, mapping: dict, sources: dict) -> CandidateResult:
@@ -455,7 +502,7 @@ def test_three_candidate_previews_publish_transparently(
     assert response.json()["status"] == "passed"
     assert calls == 3
     assert "ColumnNotFoundError" in prompts[1]
-    assert "sensitive source row" not in prompts[1]
+    assert "sensitive source row in failure detail" in prompts[1]
     assert "records.record_id.not_null" in prompts[2]
     candidates = client.get(f"/mapping-specs/{spec_id}/candidates").json()
     assert [candidate["status"] for candidate in candidates] == [

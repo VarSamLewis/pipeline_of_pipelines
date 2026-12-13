@@ -747,7 +747,7 @@ def mapping_confirm(
         else:
             status_code = 500
         message = (
-            safe_error_text(str(exc))
+            safe_error_text(str(exc), limit=None)
             if isinstance(
                 exc, (ValueError, WorkerUnavailableError, CandidateSupersededError)
             )

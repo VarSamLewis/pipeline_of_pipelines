@@ -136,7 +136,7 @@ gcloud logging read \
   --project=<project-id> --freshness=1h --limit=20 --format=json
 ```
 
-Each attempt logs its candidate ID, attempt number, stage, error type, sanitized
+Each attempt logs its candidate ID, attempt number, stage, error type, credential-redacted
 diagnostic, intended HTTP status and whether worker dispatch was reached. A
 `model_generation`, `script_validation` or `script_storage` failure happens
 before any generated script reaches the worker. Provider/storage configuration
@@ -145,15 +145,18 @@ errors should be investigated before changing models.
 Bounded script drafts are retained in candidate storage before Python syntax
 validation, including rejected drafts. Syntax failures log the line/column and
 reason, without logging code. The next model attempt receives that location and
-a short, credential-redacted excerpt of its own previous code. Worker stderr and
-source rows are never included in this repair feedback.
+a short, credential-redacted excerpt of its own previous code.
 
 The main app uses Python compilation solely as a syntax check: generated scripts
 are never executed or imported there. There are no Ruff/mypy/ty execution gates.
 The isolated worker makes no model calls and receives no provider credentials.
 It returns an exception type/message, script line, execution phase and exit code;
-the main app forwards only vetted runtime messages and locations to its repair
-call. Arbitrary stderr and runtime values remain excluded from logs/model prompts.
+the main app forwards the complete worker error and traceback to its repair call,
+with credentials redacted. There is no message allowlist or token-saving truncation.
+Worker stderr remains bounded by the existing process file-size resource limit.
+Multi-line exception messages, missing/available columns and filenames are retained.
+Errors may include source values rendered by libraries; those values can consequently
+appear in model requests, exception-message logs and authorized error responses.
 API-side output checks use trusted `not_null`, `unique` and `positive` operations;
 custom Python test strings fail validation instead of being evaluated.
 
@@ -163,23 +166,22 @@ caller lines, not just the deepest helper line. Each candidate mapping includes
 filename, original filename, raw-file ID and file type. It is supplied to every
 generation/repair call, the worker's `mapping.json` and the published mapping.
 Input paths must join `--source-folder` with `runtime_filename`; uploading a
-workbook does not create CSV copies. Missing-file repair feedback repeats this
-contract without forwarding private paths from worker stderr.
+workbook does not create CSV copies. Missing-file repair feedback includes the
+actual worker error and filename, rather than replacing it with generic guidance.
 
 The limit is three **generation attempts**, not three worker executions. Syntax
 failures consume no worker execution. Repeating an identical script and identical
 failure stops repair early; `stop_reason: duplicate_failure` and `duplicate_of`
 identify the repeated attempt. Subsequent requests cannot restart that stopped
 mapping version. A changed script or different failure can still use the remaining
-budget. Script hashes and failure fingerprints support this comparison without
-logging code or raw error values.
+budget. Script hashes and failure fingerprints support this comparison.
 
 `pipeline_worker_unavailable` records transport errors without consuming the
 attempt budget. `pipeline_request_failed` links UI failures to the request ID;
 request-audit logs now contain the actual non-200 status.
 
-Logs redact credentials and exclude raw worker stderr and CSV rows. Authorized
-reviewers can inspect retained details using
+Logs redact credentials but preserve actual exception messages. Authorized
+reviewers can inspect the retained complete worker error/traceback using
 `GET /mapping-specs/<mapping-id>/candidates`. Older attempts have no stage
 metadata: do not guess their failure stage. Once a mapping's three attempts are
 exhausted, create a new mapping version to generate fresh diagnostics; deploying

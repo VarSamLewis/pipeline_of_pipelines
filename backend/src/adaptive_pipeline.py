@@ -460,12 +460,15 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
             )
             try:
                 candidate.status = "failed"
-                candidate.result = {"error": safe_error_text(str(exc), key), **details}
+                candidate.result = {
+                    "error": safe_error_text(str(exc), key, limit=None),
+                    **details,
+                }
                 _save_candidate(candidate, expected_status="running")
             except CandidateSupersededError:
                 return _reload_candidate(candidate)
-            # Repairs are orchestrated here, never by the worker. Only safe
-            # structured runtime fields and the model's own code reach the LLM.
+            # Repairs are orchestrated here, never by the worker. Forward the
+            # full worker error/traceback with credentials redacted.
             checks = (
                 re.findall(r"[\w.-]+\.(?:not_null|unique|positive)", str(exc))
                 if str(exc).startswith("Validation checks failed: ")
