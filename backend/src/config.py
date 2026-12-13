@@ -39,6 +39,9 @@ class Settings:
     templates_dir: Path
     database_url: str
     mapping_model: str
+    pipeline_model: str
+    pipeline_repair_model: str
+    pipeline_model_timeout_seconds: int
     embedding_model: str
     clerk_publishable_key: str
     clerk_secret_key: str | None
@@ -83,6 +86,19 @@ class Settings:
             else values.get("PIPELINE_PROJECT_ROOT", str(default_root))
         )
         root = Path(configured_root).resolve()
+        pipeline_model = values.get("PIPELINE_MODEL", "").strip() or "gpt-6.2-sol"
+        pipeline_repair_model = (
+            values.get("PIPELINE_REPAIR_MODEL", "").strip() or pipeline_model
+        )
+        pipeline_model_timeout_seconds = int(
+            values.get("PIPELINE_MODEL_TIMEOUT_SECONDS", "90")
+        )
+        if not 1 <= pipeline_model_timeout_seconds <= 120:
+            raise ValueError(
+                "PIPELINE_MODEL_TIMEOUT_SECONDS must be between 1 and 120 to leave "
+                "room for three attempts and worker execution within the "
+                "request timeout"
+            )
         data_dir = Path(values.get("PIPELINE_DATA_DIR", root / "data")).resolve()
         app_environment = values.get("APP_ENVIRONMENT", "local").lower()
         session_secret_key = values.get("SESSION_SECRET_KEY")
@@ -133,6 +149,9 @@ class Settings:
             ).resolve(),
             database_url=values.get("DATABASE_URL", DEFAULT_DATABASE_URL),
             mapping_model=values.get("MAPPING_MODEL", "gpt-4o-mini"),
+            pipeline_model=pipeline_model,
+            pipeline_repair_model=pipeline_repair_model,
+            pipeline_model_timeout_seconds=pipeline_model_timeout_seconds,
             embedding_model=values.get("EMBEDDING_MODEL", "text-embedding-3-small"),
             clerk_publishable_key=values.get("CLERK_PUBLISHABLE_KEY", ""),
             clerk_secret_key=values.get("CLERK_SECRET_KEY"),

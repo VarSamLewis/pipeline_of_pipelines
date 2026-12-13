@@ -59,9 +59,9 @@ from sqlmodel import select
 
 MAX_CANDIDATE_RUNS = 3  # Generation attempts, including syntax and preview failures.
 # A prepare request runs at most one LLM call plus preview per attempt, and the
-# API caps requests at 300s. The lease must comfortably exceed that ceiling so
+# API caps requests at 600s. The lease must comfortably exceed that ceiling so
 # an in-flight request is never reclaimed by a concurrent one.
-CANDIDATE_LEASE_SECONDS = 600
+CANDIDATE_LEASE_SECONDS = 900
 
 
 class CandidateSupersededError(RuntimeError):
@@ -313,16 +313,23 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
     }
     while True:
         candidate = _reserve_attempt(spec_id)
+        settings = get_settings()
+        model = (
+            settings.pipeline_model
+            if candidate.attempt == 1
+            else settings.pipeline_repair_model
+        )
+        model_stage = "generation" if candidate.attempt == 1 else "repair"
         stage = "model_generation"
         try:
             proposal = call_mapping_llm(
                 pipeline_generation_messages(
                     runtime_mapping, "mapping.json", feedback, previous_script
                 ),
-                model=get_settings().mapping_model,
+                model=model,
                 api_key=key,
                 base_url=provider,
-                timeout_seconds=30,
+                timeout_seconds=settings.pipeline_model_timeout_seconds,
             )
             stage = "script_validation"
             script = script_from_proposal(proposal)
@@ -386,6 +393,8 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
                     candidate.id, f"source_{name}", base64.b64decode(encoded)
                 )
             candidate.result = {
+                "model": model,
+                "model_stage": model_stage,
                 "outputs": list(preview.outputs),
                 "output_hashes": output_hashes,
                 "source_snapshots": source_names,
@@ -409,6 +418,8 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
                 mapping_spec_id=spec_id,
                 candidate_id=candidate.id,
                 attempt=candidate.attempt,
+                model=model,
+                model_stage=model_stage,
                 stage="worker_dispatch",
                 error_type=type(exc).__name__,
                 diagnostic=safe_error_text(str(exc.__cause__ or exc), key),
@@ -418,6 +429,7 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
             raise
         except Exception as exc:
             details = failure_details(stage, exc, key)
+            details.update(model=model, model_stage=model_stage)
             duplicate = False
             if candidate.script:
                 details["script_sha256"] = hashlib.sha256(

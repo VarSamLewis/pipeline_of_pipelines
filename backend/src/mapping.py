@@ -412,11 +412,19 @@ def call_mapping_llm(
     if timeout_seconds is not None:
         options = {"timeout": timeout_seconds, "max_retries": 0}
     client = OpenAI(api_key=api_key, base_url=base_url, **options)
+    # Reasoning models use their reasoning budget, not legacy sampling settings.
+    # Also support provider-qualified IDs such as openai/gpt-6.2-sol.
+    model_name = model.rsplit("/", 1)[-1]
+    request_options: dict[str, Any] = (
+        {"reasoning_effort": "medium"}
+        if model_name.startswith(("gpt-5", "gpt-6"))
+        else {"temperature": temperature}
+    )
     response = client.chat.completions.create(
         model=model,
         messages=cast(Any, messages),
-        temperature=temperature,
         response_format={"type": "json_object"},
+        **request_options,
     )
     content = response.choices[0].message.content
     if content is None:

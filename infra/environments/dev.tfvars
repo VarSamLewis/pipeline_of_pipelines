@@ -36,6 +36,11 @@ max_instances = 3
 # Script-only execution requires the isolated worker; never fall back to the API.
 candidate_worker_enabled = true
 
+# Keep mapping proposals inexpensive; use the full model for code and repairs.
+mapping_model         = "gpt-4o-mini"
+pipeline_model        = "gpt-6.2-sol"
+pipeline_repair_model = "gpt-6.2-sol"
+
 # Pause the dev database outside working hours (00:00-07:00 UTC). Stopping
 # preserves all data, backups, and settings; only compute billing pauses.
 db_stop_schedule  = "0 0 * * *"

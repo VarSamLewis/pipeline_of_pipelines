@@ -94,9 +94,18 @@ frame.select((pl.col('period').str.extract(pattern, 1) + '-Q' +
         lambda *_: "https://provider.test",
     )
     monkeypatch.setattr(codegen, "call_mapping_llm", propose)
+    settings = replace(
+        codegen.get_settings(),
+        pipeline_model="generation-model",
+        pipeline_repair_model="repair-model",
+        pipeline_model_timeout_seconds=40,
+    )
+    monkeypatch.setattr(codegen, "get_settings", lambda: settings)
     assert codegen.generate_polars_script(mapping, schema, "mapping.json") == script
     messages, options = calls[0]
     assert options["api_key"] == "org-key"
+    assert options["model"] == "generation-model"
+    assert options["timeout_seconds"] == 40
     assert "org-key" not in str(messages)
     assert "--source-folder" in messages[0]["content"]
     assert "suggestions, not trusted code" in messages[0]["content"]
@@ -186,7 +195,12 @@ def test_candidate_revises_script_and_retains_attempts(
         for attempt in (1, 2)
     ]
     attempts = iter(candidates)
-    settings = replace(adaptive.get_settings(), candidate_worker_url="http://worker")
+    settings = replace(
+        adaptive.get_settings(),
+        candidate_worker_url="http://worker",
+        pipeline_model="generation-model",
+        pipeline_repair_model="repair-model",
+    )
     monkeypatch.setattr(adaptive, "get_settings", lambda: settings)
     monkeypatch.setattr(adaptive, "load_mapping_spec", lambda _: mapping)
     source_id = uuid.uuid4()
@@ -229,9 +243,11 @@ def test_candidate_revises_script_and_retains_attempts(
         ),
     )
     prompts = []
+    models = []
 
-    def propose(messages, **_):
+    def propose(messages, **options):
         prompts.append(messages)
+        models.append(options["model"])
         if failure == "syntax_repeat":
             return {"script": "# revision 1\ndef broken(:\n    pass\n"}
         if failure == "execution_repeat":
@@ -284,6 +300,11 @@ def test_candidate_revises_script_and_retains_attempts(
     repeated = failure.endswith("_repeat")
     assert result.status == ("failed" if repeated else "passed")
     assert result.mode == "script"
+    assert models == ["generation-model", "repair-model"]
+    assert result.result["model"] == "repair-model"
+    assert result.result["model_stage"] == "repair"
+    assert candidates[0].result["model"] == "generation-model"
+    assert candidates[0].result["model_stage"] == "generation"
     assert {key: result.plan[key] for key in mapping} == mapping
     assert result.plan["runtime_source_manifest"] == [
         {
