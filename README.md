@@ -45,19 +45,12 @@ The model proposes mappings and writes the transformation scripts; there is no
 fixed transformation-plan compiler. Passing validation is not a substitute for
 reviewing whether a mapping expresses the intended business meaning.
 
-## Implementation and direction
+## Current implementation
 
 The current implementation uses Python, FastAPI, PostgreSQL with pgvector, blob
 storage adapters, and Polars. Generated scripts run in a separate disposable
 worker. It currently targets bounded file inputs rather than warehouse-scale
 transformations.
-
-A Snowflake-hosted MVP is a proposed deployment direction, not an implemented
-backend: internal stages for files and artifacts, Snowflake Postgres for workflow
-metadata and evidence, Cortex for generation, and Snowpark Container Services for
-the Python application and pipeline execution. It would preserve the dynamic ETL
-workflow while simplifying the deployment; the existing isolated-worker security
-guarantees would not automatically carry over.
 
 ## Documentation
 

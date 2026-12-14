@@ -2,8 +2,7 @@
 
 See the [project overview](../README.md) for the product description and workflow.
 Commands and repository paths below are relative to the repository root unless
-otherwise stated. These instructions describe the current implementation, not
-the proposed Snowflake deployment.
+otherwise stated. These instructions describe the current implementation.
 
 ## Tech stack
 
