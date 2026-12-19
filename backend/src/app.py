@@ -21,6 +21,7 @@ from auth_service import (
 from config import get_settings
 from db_ops import get_engine, upgrade_database
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from request_audit import REQUEST_AUDIT_LOGGER, request_id_for
 from routers.api import app as api_router
@@ -49,6 +50,11 @@ def create_app() -> FastAPI:
         version="0.1.0",
         lifespan=lifespan,
     )
+
+    @application.exception_handler(PermissionError)
+    async def permission_denied(request: Request, exc: PermissionError) -> JSONResponse:
+        return JSONResponse(status_code=403, content={"detail": str(exc)})
+
     application.add_middleware(
         SessionMiddleware,
         secret_key=SESSION_SECRET_KEY,

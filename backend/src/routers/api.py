@@ -51,9 +51,9 @@ from auth_service import (
     authenticate_clerk_session,
     clear_session,
     create_session,
+    require_admin,
     require_auth,
     require_client_membership,
-    require_role,
 )
 from config import get_settings
 from db_ops import (
@@ -316,7 +316,7 @@ def me(user: Any = Depends(require_auth)) -> dict[str, Any]:
 
 @app.get("/admin/users")
 def list_users(
-    user: Any = Depends(require_role("admin")),
+    user: Any = Depends(require_admin),
     limit: int = Query(100, ge=1, le=500),
 ) -> list[dict[str, Any]]:
     """List provisioned platform users (admin only)."""
@@ -344,7 +344,7 @@ def list_users(
 def set_user_role(
     user_id: uuid.UUID,
     payload: dict[str, Any],
-    user: Any = Depends(require_role("admin")),
+    user: Any = Depends(require_admin),
 ) -> dict[str, Any]:
     """Update a provisioned user's platform role (admin only)."""
     from models import PlatformRole, User
@@ -373,7 +373,7 @@ def set_user_role(
 @app.get("/admin/organizations/{organization_id}/members")
 def list_organization_members(
     organization_id: uuid.UUID,
-    user: Any = Depends(require_role("admin")),
+    user: Any = Depends(require_admin),
 ) -> list[dict[str, Any]]:
     """List active and revoked memberships for one organization."""
     from models import Organization, OrganizationMembership, User
@@ -390,7 +390,7 @@ def list_organization_members(
         ).all()
         return [
             {
-                "user_id": str(member.id),
+                "user_id": str(member_user.id),
                 "email": member_user.email,
                 "role": member.role.value,
                 "revoked_at": member.revoked_at.isoformat()
@@ -405,7 +405,7 @@ def list_organization_members(
 def set_organization_member(
     organization_id: uuid.UUID,
     payload: dict[str, Any],
-    user: Any = Depends(require_role("admin")),
+    user: Any = Depends(require_admin),
 ) -> dict[str, str]:
     """Create, restore, or change a member's organization role."""
     from models import Organization, OrganizationMembership, OrganizationRole, User
@@ -414,6 +414,8 @@ def set_organization_member(
     try:
         user_id = uuid.UUID(payload["user_id"])
         role = OrganizationRole(payload.get("role", "member"))
+        if role != OrganizationRole.MEMBER:
+            raise ValueError("Organization membership does not grant an admin role")
     except (KeyError, ValueError) as exc:
         raise HTTPException(422, "user_id and a valid role are required") from exc
     with get_session() as session:
@@ -446,7 +448,7 @@ def set_organization_member(
 def revoke_organization_member(
     organization_id: uuid.UUID,
     user_id: uuid.UUID,
-    user: Any = Depends(require_role("admin")),
+    user: Any = Depends(require_admin),
 ) -> dict[str, str]:
     """Revoke organization access and invalidate the user's active sessions."""
     from models import OrganizationMembership, User
@@ -477,7 +479,7 @@ def revoke_organization_member(
 def list_invitations(
     status: str | None = Query(default=None, pattern="^(pending|accepted|revoked)$"),
     limit: int = Query(100, ge=1, le=500),
-    user: Any = Depends(require_role("admin")),
+    user: Any = Depends(require_admin),
 ) -> list[dict[str, Any]]:
     """List beta invitations, optionally filtered by lifecycle status."""
     from models import BetaInvitation
@@ -507,7 +509,7 @@ def list_invitations(
 @app.post("/admin/invitations")
 def create_invitation(
     payload: dict[str, Any],
-    user: Any = Depends(require_role("admin")),
+    user: Any = Depends(require_admin),
 ) -> dict[str, Any]:
     """Create or update a pending organization invitation for a Clerk email."""
     from models import BetaInvitation, OrganizationRole
@@ -574,7 +576,7 @@ def create_invitation(
 @app.post("/admin/invitations/{invitation_id}/revoke")
 def revoke_invitation(
     invitation_id: uuid.UUID,
-    user: Any = Depends(require_role("admin")),
+    user: Any = Depends(require_admin),
 ) -> dict[str, str]:
     """Revoke a pending invitation before it can provision an account."""
     from models import BetaInvitation
@@ -609,7 +611,7 @@ def revoke_invitation(
 @app.post("/clients")
 def create_client_endpoint(
     payload: dict[str, Any],
-    user: Any = Depends(require_role("creator")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, Any]:
     """Register a new retrieval client inside an organization."""
     organization_id = payload.get("organization_id")
@@ -709,7 +711,7 @@ def get_client(
 def create_ingestion_batch_endpoint(
     client_id: uuid.UUID,
     payload: dict[str, Any],
-    user: Any = Depends(require_role("creator")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, Any]:
     """Create a new ingestion batch for a client."""
     with get_session() as session:
@@ -814,7 +816,7 @@ def upload_raw_file(
     batch_id: uuid.UUID,
     file: UploadFile = File(...),
     metadata: str = Form("{}"),
-    user: Any = Depends(require_role("creator")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, Any]:
     """Upload a raw file into immutable object storage and register metadata."""
     with get_session() as session:
@@ -914,7 +916,7 @@ def parse_raw_file(
     raw_file_id: uuid.UUID,
     byok_api_key: str | None = Header(default=None, alias="X-OpenAI-Api-Key"),
     byok_base_url: str | None = Header(default=None, alias="X-OpenAI-Base-Url"),
-    user: Any = Depends(require_role("creator")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, Any]:
     """Parse a raw file into structured facts, profiles, and evidence."""
     from byok import (
@@ -985,7 +987,7 @@ def ingest_client_folder_endpoint(
     label: str | None = Form(None, description="Optional batch label."),
     byok_api_key: str | None = Header(default=None, alias="X-OpenAI-Api-Key"),
     byok_base_url: str | None = Header(default=None, alias="X-OpenAI-Base-Url"),
-    user: Any = Depends(require_role("creator")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, Any]:
     """Ingest a local client folder during local development only."""
     if get_settings().app_environment != "local":
@@ -1048,7 +1050,7 @@ def upload_target_schema(
     schema_file: UploadFile = File(
         ..., description="JSON file describing the target schema."
     ),
-    user: Any = Depends(require_role("creator")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, Any]:
     """Upload and persist a target-schema JSON file for a client."""
     with get_session() as session:
@@ -1197,7 +1199,7 @@ def search_evidence_endpoint(
 def create_business_rule_endpoint(
     client_id: uuid.UUID,
     payload: dict[str, Any],
-    user: Any = Depends(require_role("creator")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, Any]:
     """Create a new business rule draft."""
     with get_session() as session:
@@ -1226,11 +1228,11 @@ def create_business_rule_endpoint(
 def approve_business_rule_endpoint(
     rule_id: uuid.UUID,
     payload: dict[str, Any],
-    user: Any = Depends(require_role("reviewer")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, Any]:
     """Approve a business rule."""
     with get_session() as session:
-        rule = approve_business_rule(session, rule_id, payload["reviewer"])
+        rule = approve_business_rule(session, rule_id, str(user.id))
         if rule is None:
             raise HTTPException(status_code=404, detail="Rule not found")
         return {
@@ -1282,7 +1284,7 @@ def list_business_rules_endpoint(
 def create_mapping_spec_endpoint(
     client_id: uuid.UUID,
     payload: dict[str, Any],
-    user: Any = Depends(require_role("creator")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, Any]:
     """Create independent specs for one or more target schemas and shared sources."""
     with get_session() as session:
@@ -1413,7 +1415,7 @@ def propose_mapping_spec_endpoint(
     payload: dict[str, Any] | None = None,
     byok_api_key: str | None = Header(default=None, alias="X-OpenAI-Api-Key"),
     byok_base_url: str | None = Header(default=None, alias="X-OpenAI-Base-Url"),
-    user: Any = Depends(require_role("reviewer")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, Any]:
     """Ask the organization's provider to propose mappings for a draft specification.
 
@@ -1455,13 +1457,13 @@ def propose_mapping_spec_endpoint(
 def approve_mapping_spec_endpoint(
     spec_id: uuid.UUID,
     payload: dict[str, Any],
-    user: Any = Depends(require_role("approver")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, Any]:
     """Approve a proposed mapping specification."""
     try:
         spec = approve_mapping(
             spec_id,
-            reviewer=payload["reviewer"],
+            reviewer=str(user.id),
             notes=payload.get("notes"),
         )
     except ValueError as exc:
@@ -1481,7 +1483,7 @@ def approve_mapping_spec_endpoint(
 def reject_mapping_spec_endpoint(
     spec_id: uuid.UUID,
     payload: dict[str, Any],
-    user: Any = Depends(require_role("reviewer")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, Any]:
     """Reject a mapping specification."""
     try:
@@ -1503,7 +1505,7 @@ def update_mapping_column_endpoint(
     spec_id: uuid.UUID,
     column_id: uuid.UUID,
     payload: dict[str, Any],
-    user: Any = Depends(require_role("reviewer")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, Any]:
     """Update a single mapping column (reviewer+)."""
     from models import MappingColumn
@@ -1560,7 +1562,7 @@ def save_mapping_feedback_endpoint(
     spec_id: uuid.UUID,
     column_id: uuid.UUID,
     payload: dict[str, Any],
-    user: Any = Depends(require_role("reviewer")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, str]:
     """Persist reviewer feedback for one proposed mapping field."""
     try:
@@ -1581,7 +1583,7 @@ def save_mapping_feedback_endpoint(
 )
 def rerun_mapping_with_feedback_endpoint(
     spec_id: uuid.UUID,
-    user: Any = Depends(require_role("reviewer")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, str]:
     """Create and propose a new mapping-spec revision using saved feedback."""
     try:
@@ -1602,7 +1604,7 @@ def rerun_mapping_with_feedback_endpoint(
 )
 def generate_artifacts_endpoint(
     spec_id: uuid.UUID,
-    user: Any = Depends(require_role("approver")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, Any]:
     """Generate Polars artifacts from an approved mapping spec."""
     if get_settings().candidate_worker_url:
@@ -1629,7 +1631,7 @@ def generate_artifacts_endpoint(
 def generate_output_folder_endpoint(
     spec_id: uuid.UUID,
     payload: dict[str, Any] | None = None,
-    user: Any = Depends(require_role("approver")),
+    user: Any = Depends(require_auth),
 ) -> None:
     """Direct legacy execution requests to the worker-backed run endpoint."""
     payload = payload or {}
@@ -1737,7 +1739,7 @@ def get_generated_table_csv(
 def execute_pipeline(
     spec_id: uuid.UUID,
     payload: dict[str, Any] | None = None,
-    user: Any = Depends(require_role("approver")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, Any]:
     """Execute the Polars transformation pipeline for an approved spec."""
     payload = payload or {}
@@ -1779,7 +1781,7 @@ def execute_pipeline(
     dependencies=[Depends(require_mapping_spec_access)],
 )
 def prepare_pipeline_candidate(
-    spec_id: uuid.UUID, user: Any = Depends(require_role("approver"))
+    spec_id: uuid.UUID, user: Any = Depends(require_auth)
 ) -> dict[str, Any]:
     """Run no more than three isolated previews before requesting code review."""
     try:
@@ -1824,7 +1826,7 @@ def list_pipeline_candidates(
 def approve_pipeline_candidate(
     spec_id: uuid.UUID,
     candidate_id: uuid.UUID,
-    user: Any = Depends(require_role("approver")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, str]:
     """Explicitly approve reviewed code and publish only its previewed output."""
     try:
@@ -1841,7 +1843,7 @@ def approve_pipeline_candidate(
 def reconcile_pipeline_candidate(
     spec_id: uuid.UUID,
     candidate_id: uuid.UUID,
-    user: Any = Depends(require_role("admin")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, str]:
     """Finish or roll back a publication interrupted by a crash or timeout."""
     try:
@@ -1940,7 +1942,7 @@ def list_execution_runs_endpoint(
 )
 def approve_execution_run_endpoint(
     run_id: uuid.UUID,
-    user: Any = Depends(require_role("approver")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, Any]:
     """Publish an execution run (approver only)."""
     try:
@@ -1961,7 +1963,7 @@ def approve_execution_run_endpoint(
 def reject_execution_run_endpoint(
     run_id: uuid.UUID,
     payload: dict[str, Any],
-    user: Any = Depends(require_role("reviewer")),
+    user: Any = Depends(require_auth),
 ) -> dict[str, Any]:
     """Reject an execution run and return it for correction."""
     try:
@@ -1982,7 +1984,7 @@ def query_audit_log(
     entity_id: uuid.UUID | None = Query(None),
     event_type: str | None = Query(None),
     limit: int = Query(50, ge=1, le=500),
-    user: Any = Depends(require_role("admin")),
+    user: Any = Depends(require_admin),
 ) -> list[dict[str, Any]]:
     """Query the append-only audit log."""
     from models import AuditLog as ALModel

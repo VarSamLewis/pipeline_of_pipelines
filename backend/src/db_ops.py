@@ -272,7 +272,7 @@ def create_tables(engine: Engine | None = None) -> None:
                     OrganizationMembership(
                         organization_id=organization.id,
                         user_id=user.id,
-                        role=OrganizationRole.ORG_ADMIN,
+                        role=OrganizationRole.MEMBER,
                     )
                 )
             for key in session.exec(

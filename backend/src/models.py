@@ -89,7 +89,7 @@ class PlatformRole(str, enum.Enum):
 
 
 class OrganizationRole(str, enum.Enum):
-    """A member's administrative capability inside one organization."""
+    """Legacy storage values; membership no longer grants administrative powers."""
 
     ORG_ADMIN = "org_admin"
     MEMBER = "member"
