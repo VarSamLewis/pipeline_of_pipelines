@@ -101,6 +101,15 @@ def test_only_complete_scripts_are_accepted() -> None:
     assert validate_script_proposal({"script": _SCRIPT}) == _SCRIPT
 
 
+def test_revision_metadata_does_not_invalidate_retained_candidate_hashes() -> None:
+    from adaptive_pipeline import _mapping_hash
+
+    legacy = {"id": str(uuid.uuid4()), "columns": [{"transformation_logic": "direct"}]}
+    projected = {**legacy, "parent_mapping_spec_id": None, "root_mapping_spec_id": None}
+    assert _mapping_hash(projected) == _mapping_hash(legacy)
+    assert _mapping_hash({**projected, "columns": []}) != _mapping_hash(legacy)
+
+
 def test_approved_mapping_requires_an_independent_revision(
     client: TestClient,
     registered_client: dict,
@@ -268,9 +277,9 @@ def test_mapping_error_http_status_is_preserved_in_audit_logs(
 ) -> None:
     import json
 
-    import ui
     from pipeline_diagnostics import PipelineExecutionError
     from request_audit import REQUEST_AUDIT_LOGGER
+    from routers import web as ui
 
     spec_id = _approved_spec(
         client, registered_client, client_with_schema, ingested_batch

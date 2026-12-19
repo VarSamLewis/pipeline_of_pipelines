@@ -16,11 +16,11 @@ from pathlib import Path
 from typing import Any, cast
 
 from config import get_settings
+from database import APPLICATION_SCHEMA
+from database import get_engine as get_engine
+from database import get_session as get_session
 from file_ops import (
     ObjectStore,
-    compute_sha256,
-    detect_file_type,
-    store_raw_upload,
 )
 from models import (
     AuditLog,
@@ -53,12 +53,8 @@ from parser import (
     parse_pdf_to_text,
     parse_text_document,
 )
-from repositories.clients import (
-    create_ingestion_batch,
-    get_client_by_id,
-)
-from sqlalchemy import Engine, event, text
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlalchemy import Engine, text
+from sqlmodel import Session, SQLModel, select
 
 _settings = get_settings()
 DEFAULT_DATABASE_URL = _settings.database_url
@@ -85,34 +81,6 @@ def get_embedding(
         input=content,
     )
     return response.data[0].embedding
-
-
-_engine: Engine | None = None
-APPLICATION_SCHEMA = "pipeline"
-
-
-def get_engine(database_url: str | None = None) -> Engine:
-    """Create and return a SQLAlchemy engine for the given database URL."""
-    global _engine
-    url = database_url or DEFAULT_DATABASE_URL
-    if _engine is None:
-        _engine = create_engine(
-            url,
-            execution_options={"schema_translate_map": {None: APPLICATION_SCHEMA}},
-        )
-        event.listen(_engine, "connect", _set_application_search_path)
-    return _engine
-
-
-def _set_application_search_path(dbapi_connection: Any, _: Any) -> None:
-    """Ensure every pooled PostgreSQL connection resolves app tables in pipeline."""
-    cursor = dbapi_connection.cursor()
-    try:
-        cursor.execute(f"SET search_path TO {APPLICATION_SCHEMA}, public")
-        # A pool rollback must not undo the session-level search path.
-        dbapi_connection.commit()
-    finally:
-        cursor.close()
 
 
 def create_application_schema(engine: Engine | None = None) -> None:
@@ -323,13 +291,6 @@ def upgrade_database(engine: Engine | None = None) -> None:
             connection.commit()
 
 
-def get_session(engine: Engine | None = None) -> Session:
-    """Yield a new SQLModel database session."""
-    if engine is None:
-        engine = get_engine()
-    return Session(engine)
-
-
 # ---------------------------------------------------------------------------
 # Client and ingestion batch operations
 # ---------------------------------------------------------------------------
@@ -414,96 +375,11 @@ def ingest_client_folder(
     api_key: str | None = None,
     base_url: str | None = None,
 ) -> FolderIngestionResult:
-    """Ingest an entire client folder of heterogeneous files as one batch."""
-    from pathlib import Path
+    """Compatibility entry point; orchestration belongs to the ingestion service."""
+    from services.ingestion import ingest_client_folder as ingest_folder
 
-    folder = Path(folder_path)
-    if not folder.exists():
-        raise ValueError(f"Folder not found: {folder_path}")
-
-    batch = create_ingestion_batch(session, client_id, label or folder.name)
-    client = get_client_by_id(session, client_id)
-    if client is None:
-        raise ValueError(f"Client not found: {client_id}")
-
-    raw_file_ids: list[uuid.UUID] = []
-    evidence_ids: list[uuid.UUID] = []
-    parsed_count = 0
-    failed_count = 0
-
-    from file_ops import discover_client_files
-
-    files = discover_client_files(folder)
-    for file_path in files:
-        file_bytes = file_path.read_bytes()
-        sha256 = compute_sha256(file_bytes)
-        mime_type = "application/octet-stream"
-        file_type = detect_file_type(file_path.name, file_bytes)
-        if file_type == "csv":
-            mime_type = "text/csv"
-        elif file_type == "xlsx":
-            mime_type = (
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            )
-        elif file_type == "pdf":
-            mime_type = "application/pdf"
-        elif file_type == "eml":
-            mime_type = "message/rfc822"
-        elif file_type == "txt":
-            mime_type = "text/plain"
-        elif file_type == "md":
-            mime_type = "text/markdown"
-        elif file_type == "docx":
-            mime_type = (
-                "application/vnd.openxmlformats-officedocument."
-                "wordprocessingml.document"
-            )
-
-        organization = session.get(Organization, client.organization_id)
-        if organization is None:
-            raise ValueError("Client organization not found")
-        storage_key = store_raw_upload(
-            object_store,
-            organization.name,
-            str(organization.id),
-            client.name,
-            str(client.id),
-            file_path.name,
-            file_bytes,
-        )
-
-        raw_file = create_raw_file(
-            session=session,
-            client_id=client_id,
-            ingestion_batch_id=batch.id,
-            original_filename=file_path.name,
-            storage_key=storage_key,
-            sha256=sha256,
-            size_bytes=len(file_bytes),
-            mime_type=mime_type,
-        )
-        raw_file_ids.append(raw_file.id)
-
-        try:
-            parse_raw_file_with_status(
-                session,
-                raw_file,
-                file_bytes,
-                file_type,
-                api_key=api_key,
-                base_url=base_url,
-            )
-            parsed_count += 1
-        except Exception:
-            failed_count += 1
-
-    return FolderIngestionResult(
-        client_id=client_id,
-        ingestion_batch_id=batch.id,
-        raw_file_ids=raw_file_ids,
-        parsed_count=parsed_count,
-        failed_count=failed_count,
-        evidence_ids=evidence_ids,
+    return ingest_folder(
+        session, client_id, folder_path, object_store, label, api_key, base_url
     )
 
 

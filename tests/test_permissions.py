@@ -72,9 +72,9 @@ def member_context(client, registered_client, monkeypatch):
 def test_members_can_approve_in_both_interfaces(
     client: TestClient, member_context, monkeypatch, interface: str
 ) -> None:
-    import ui
     from db_ops import get_session
     from models import MappingSpec
+    from routers import web as ui
 
     user, spec, _ = member_context
     if interface == "api":

@@ -138,8 +138,8 @@ def test_browser_uploads_two_schemas_and_reviews_each_mapping(
                 expect(
                     page.get_by_role("heading", name="Proposed fields")
                 ).to_be_visible()
-            import ui
             from pipeline_diagnostics import PipelineExecutionError
+            from routers import web as ui
 
             def fail(*_args: object, **_kwargs: object) -> None:
                 raise PipelineExecutionError(

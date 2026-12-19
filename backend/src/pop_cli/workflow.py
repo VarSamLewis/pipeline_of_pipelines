@@ -248,8 +248,8 @@ def run(api: Api, path: Path, reviewer: str, output_dir: Path) -> dict[str, Any]
     local = document(path)
     spec_id = identifier(local["id"])
     remote = api.json("GET", f"/mapping-specs/{spec_id}")
-    if remote["status"] != "proposed":
-        raise ValueError("Mapping must be proposed and reviewed before running")
+    if remote["status"] not in {"draft", "proposed"} or not remote["columns"]:
+        raise ValueError("Mapping must contain reviewed draft or proposed columns")
     if output_dir.exists() and any(output_dir.iterdir()):
         raise ValueError(f"Output directory is not empty: {output_dir}")
     if not reviewer.strip():

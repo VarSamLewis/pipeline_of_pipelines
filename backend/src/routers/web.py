@@ -1,4 +1,4 @@
-"""Simplified HTMX UI for the upload-review-execute workflow.
+"""Browser and HTMX HTTP adapters for the upload-review-execute workflow.
 
 This module replaces the previous dashboard-style UI with a linear three-step
 flow:
@@ -59,6 +59,7 @@ from google_drive import (
     new_state as new_google_state,
 )
 from pipeline_diagnostics import PipelineExecutionError, log_failure, safe_error_text
+from services.ingestion import read_upload
 from workflow import (
     PartialProposalError,
     approve_mapping,
@@ -264,7 +265,7 @@ def upload_submit(
     try:
         if not target_schema or any(not schema.filename for schema in target_schema):
             raise ValueError("At least one target schema file is required")
-        target_schema_files = [schema.file.read() for schema in target_schema]
+        target_schema_files = [read_upload(schema.file) for schema in target_schema]
         settings = get_settings()
         if any(
             len(content) > settings.max_upload_size_bytes

@@ -124,8 +124,15 @@ def _source_snapshots(mapping: dict[str, Any]) -> tuple[dict[str, str], dict[str
 
 
 def _mapping_hash(mapping: dict[str, Any]) -> str:
+    # Ancestry is immutable metadata, not transformation content. Omitting it
+    # also keeps retained pre-revision candidates verifiable after migration.
+    content = {
+        key: value
+        for key, value in mapping.items()
+        if key not in {"parent_mapping_spec_id", "root_mapping_spec_id"}
+    }
     return hashlib.sha256(
-        json.dumps(mapping, sort_keys=True, default=str).encode()
+        json.dumps(content, sort_keys=True, default=str).encode()
     ).hexdigest()
 
 
