@@ -893,6 +893,16 @@ def test_candidate_save_cannot_resurrect_a_reclaimed_row(
         )
 
 
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "record_execution_run",
+        "record_validation_results",
+        "record_staging_metadata",
+        "finish_execution_run",
+    ],
+)
+@pytest.mark.parametrize("failure", [SystemExit, RuntimeError])
 def test_reconcile_resumes_interrupted_publication(
     client: TestClient,
     registered_client: dict,
@@ -900,12 +910,14 @@ def test_reconcile_resumes_interrupted_publication(
     ingested_batch: dict,
     mock_openai: None,
     monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    failure: type[BaseException],
 ) -> None:
     """A crash between approval and publication resumes without new records."""
     import adaptive_pipeline
     import sandbox_worker
     from db_ops import get_session
-    from models import PipelineCandidate, ValidationResult
+    from models import PipelineCandidate, StagingTable, ValidationResult
     from sandbox_worker import CandidateRequest
 
     _enable_worker(monkeypatch)
@@ -933,28 +945,49 @@ def test_reconcile_resumes_interrupted_publication(
     # Simulate a crash between creating the run and recording its results:
     # SystemExit bypasses the exception handler, as a killed process would.
     # The patch is scoped to the approve call so reconciliation is unaffected.
-    def crash(*_args: object, **_kwargs: object) -> None:
-        raise SystemExit(1)
+    original = getattr(adaptive_pipeline, operation)
+
+    def crash(*args: object, **kwargs: object) -> None:
+        original(*args, **kwargs)
+        raise failure("interrupted publication")
 
     with pytest.MonkeyPatch.context() as crash_patch:
-        crash_patch.setattr(adaptive_pipeline, "record_validation_results", crash)
-        with pytest.raises(SystemExit):
+        crash_patch.setattr(adaptive_pipeline, operation, crash)
+        with pytest.raises(failure):
             adaptive_pipeline.approve_candidate(
                 uuid.UUID(spec_id), uuid.UUID(candidate_id), "tester"
             )
 
     with get_session() as session:
         row = session.get(PipelineCandidate, uuid.UUID(candidate_id))
-        assert row is not None and row.status == "publishing"
+        assert row is not None
+        returned_to_review = (
+            operation == "record_execution_run" and failure is RuntimeError
+        )
+        assert row.status == ("passed" if returned_to_review else "publishing")
     runs = _execution_runs(spec_id)
-    assert len(runs) == 1
-    stuck_run_id = runs[0].id
+    assert len(runs) == (0 if operation == "record_execution_run" else 1)
+    if runs:
+        with get_session() as session:
+            validations = session.exec(
+                select(ValidationResult).where(
+                    ValidationResult.execution_run_id == runs[0].id
+                )
+            ).all()
+            assert len(validations) == (
+                len(row.result["validation"])
+                if operation == "finish_execution_run"
+                else 0
+            )
 
+    action = "approve" if returned_to_review else "reconcile"
     resumed = client.post(
-        f"/mapping-specs/{spec_id}/candidates/{candidate_id}/reconcile"
+        f"/mapping-specs/{spec_id}/candidates/{candidate_id}/{action}"
     )
     assert resumed.status_code == 200, resumed.text
-    assert resumed.json()["execution_run_id"] == str(stuck_run_id)
+    stuck_run_id = uuid.UUID(resumed.json()["execution_run_id"])
+    if runs:
+        assert stuck_run_id == runs[0].id
 
     assert client.get(f"/execution-runs/{stuck_run_id}").json()["status"] == "success"
     assert "Alice" in client.get(f"/output-folders/{spec_id}/results.csv").text
@@ -971,6 +1004,10 @@ def test_reconcile_resumes_interrupted_publication(
             ).all()
         )
         assert len(recorded) == len(row.result["validation"])
+        tables = session.exec(
+            select(StagingTable).where(StagingTable.execution_run_id == stuck_run_id)
+        ).all()
+        assert len(tables) == 1
     assert len(_execution_runs(spec_id)) == 1
 
 

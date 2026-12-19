@@ -33,13 +33,7 @@ from models import (
     MappingSpecStatus,
     PipelineCandidate,
 )
-from pipeline import (
-    finish_execution_run,
-    record_execution_run,
-    record_staging_metadata,
-    record_validation_results,
-    run_validation_tests,
-)
+from pipeline import run_validation_tests
 from pipeline_diagnostics import (
     PipelineExecutionError,
     candidate_execution_error,
@@ -48,6 +42,12 @@ from pipeline_diagnostics import (
     runtime_error_feedback,
     safe_error_text,
     syntax_error_feedback,
+)
+from repositories.executions import (
+    finish_execution_run,
+    record_execution_run,
+    record_staging_metadata,
+    record_validation_results,
 )
 from sandbox_worker import (
     MAX_SOURCE_BYTES,
@@ -595,7 +595,7 @@ def _publish_candidate(candidate_id: uuid.UUID, reviewer: str) -> uuid.UUID:
                 run_id = uuid.UUID(run_id_value)
             else:
                 run_id = record_execution_run(
-                    client_id, spec_id, organization_id, "local"
+                    session, client_id, spec_id, organization_id, "local"
                 )
                 row.result = {
                     **row.result,
@@ -632,8 +632,10 @@ def _publish_candidate(candidate_id: uuid.UUID, reviewer: str) -> uuid.UUID:
                     "Candidate publication was finalized elsewhere"
                 )
             if row.result.get(PUBLISH_STAGE) != "records_written":
-                record_validation_results(run_id, row.result["validation"])
-                record_staging_metadata(run_id, frames, plan["columns"], schema)
+                record_validation_results(session, run_id, row.result["validation"])
+                record_staging_metadata(
+                    session, run_id, frames, plan["columns"], schema
+                )
                 store.write_log(
                     run_id,
                     json.dumps(
@@ -645,13 +647,13 @@ def _publish_candidate(candidate_id: uuid.UUID, reviewer: str) -> uuid.UUID:
                 session.commit()
 
         # Stage 5: finalize the run and the candidate (both idempotent).
-        finish_execution_run(run_id, ExecutionStatus.SUCCESS)
         with get_session() as session:
             row = _lock_candidate(session, candidate_id, status="publishing")
             if row is None:
                 # Another actor finalized the candidate; the run already
                 # finished successfully, so nothing is left to do.
                 return run_id
+            finish_execution_run(session, run_id, ExecutionStatus.SUCCESS)
             row.result = {**row.result, PUBLISH_STAGE: "finished"}
             row.status = "approved"
             row.approved_by = reviewer
@@ -659,24 +661,19 @@ def _publish_candidate(candidate_id: uuid.UUID, reviewer: str) -> uuid.UUID:
             session.add(row)
             session.commit()
         return run_id
-    except Exception as exc:
-        # Only unwind when this publication still owns the row. If another
-        # actor finalized it, the run may already be a successful record.
-        if _rollback_publication(candidate_id) and run_id is not None:
-            finish_execution_run(run_id, ExecutionStatus.FAILED, str(exc)[:2000])
+    except Exception:
+        # Before any checkpoint, verification errors can return to review.
+        # Once a run exists, preserve it and its checkpoints for reconciliation.
+        # A storage outage must never discard committed publication progress.
+        _rollback_publication(candidate_id)
         raise
 
 
 def _rollback_publication(candidate_id: uuid.UUID) -> bool:
-    """Return a stuck publishing candidate to review, clearing checkpoints.
-
-    A candidate whose publication reached the final checkpoint keeps its run
-    id so reconciliation can finish it without creating a duplicate run.
-    Returns True when the row was actually rolled back.
-    """
+    """Return to review only if no durable publication checkpoint exists."""
     with get_session() as session:
         row = _lock_candidate(session, candidate_id, status="publishing")
-        if row is None or row.result.get(PUBLISH_STAGE) == "finished":
+        if row is None or row.result.get("publishing_run_id"):
             return False
         row.status = "passed"
         row.result = {
