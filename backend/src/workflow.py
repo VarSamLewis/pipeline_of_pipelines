@@ -16,6 +16,7 @@ from typing import Any, cast
 
 import polars as pl
 from auth_service import require_client_membership, send_clerk_invitation
+from authorization import check_admin
 from byok import (
     get_organization_api_key,
     get_organization_api_key_suffix,
@@ -131,7 +132,7 @@ def create_organization(name: str, user: Any) -> Organization:
             OrganizationMembership(
                 organization_id=organization.id,
                 user_id=user.id,
-                role=OrganizationRole.ORG_ADMIN,
+                role=OrganizationRole.MEMBER,
             )
         )
         session.commit()
@@ -316,7 +317,7 @@ def get_client_file_library(
     }
 
 
-def get_organization_key_settings(user: Any | None = None) -> list[dict[str, Any]]:
+def get_organization_key_settings(user: Any) -> list[dict[str, Any]]:
     """Return organizations and non-sensitive BYOK status for the settings page."""
     with get_session() as session:
         all_organizations = list(
@@ -324,21 +325,8 @@ def get_organization_key_settings(user: Any | None = None) -> list[dict[str, Any
         )
         organizations = (
             all_organizations
-            if user is None or user.platform_role == PlatformRole.PLATFORM_ADMIN
+            if user.platform_role == PlatformRole.PLATFORM_ADMIN
             else list_organizations(user)
-        )
-        memberships = (
-            {
-                membership.organization_id: membership
-                for membership in session.exec(
-                    select(OrganizationMembership).where(
-                        OrganizationMembership.user_id == user.id,
-                        cast(Any, OrganizationMembership.revoked_at).is_(None),
-                    )
-                ).all()
-            }
-            if user is not None
-            else {}
         )
         return [
             {
@@ -348,17 +336,7 @@ def get_organization_key_settings(user: Any | None = None) -> list[dict[str, Any
                 "provider_base_url": get_organization_provider_base_url(
                     session, organization.id
                 ),
-                "can_edit_credentials": (
-                    user is not None
-                    and (
-                        user.platform_role == PlatformRole.PLATFORM_ADMIN
-                        or (
-                            memberships.get(organization.id) is not None
-                            and memberships[organization.id].role
-                            == OrganizationRole.ORG_ADMIN
-                        )
-                    )
-                ),
+                "can_edit_credentials": True,
             }
             for organization in organizations
         ]
@@ -368,7 +346,7 @@ def save_organization_key(
     organization_id: uuid.UUID,
     api_key: str,
     provider_base_url: str,
-    user: Any | None = None,
+    user: Any,
 ) -> None:
     """Save a BYOK credential for an existing organization."""
     with get_session() as session:
@@ -376,7 +354,7 @@ def save_organization_key(
             raise ValueError("Organization not found")
         membership = (
             None
-            if user is None
+            if user.platform_role == PlatformRole.PLATFORM_ADMIN
             else session.exec(
                 select(OrganizationMembership).where(
                     OrganizationMembership.organization_id == organization_id,
@@ -385,19 +363,16 @@ def save_organization_key(
                 )
             ).first()
         )
-        if (
-            user is not None
-            and user.platform_role != PlatformRole.PLATFORM_ADMIN
-            and (membership is None or membership.role != OrganizationRole.ORG_ADMIN)
-        ):
-            raise ValueError("Organization admin access required")
+        if user.platform_role != PlatformRole.PLATFORM_ADMIN and membership is None:
+            raise PermissionError("Organization membership required")
         save_organization_api_key(session, organization_id, api_key, provider_base_url)
 
 
 def invite_organization_reviewer(
-    organization_id: uuid.UUID | None, email: str, user: Any | None = None
+    organization_id: uuid.UUID | None, email: str, user: Any
 ) -> None:
     """Create or refresh a pending invitation, optionally for an organization."""
+    check_admin(user)
     email = email.strip().lower()
     if not email:
         raise ValueError("Email is required")
@@ -407,24 +382,6 @@ def invite_organization_reviewer(
             and session.get(Organization, organization_id) is None
         ):
             raise ValueError("Organization not found")
-        if user is not None:
-            is_platform_admin = (
-                getattr(user, "platform_role", None) == PlatformRole.PLATFORM_ADMIN
-            )
-            if is_platform_admin:
-                pass
-            elif organization_id is None:
-                raise ValueError("Platform admin access required")
-            elif (
-                membership := session.exec(
-                    select(OrganizationMembership).where(
-                        OrganizationMembership.organization_id == organization_id,
-                        OrganizationMembership.user_id == user.id,
-                        cast(Any, OrganizationMembership.revoked_at).is_(None),
-                    )
-                ).first()
-            ) is None or membership.role != OrganizationRole.ORG_ADMIN:
-                raise ValueError("Organization admin access required")
         invitation = session.exec(
             select(BetaInvitation).where(
                 BetaInvitation.organization_id == organization_id,
@@ -449,9 +406,10 @@ def invite_organization_reviewer(
 def revoke_organization_reviewer_invitation(
     organization_id: uuid.UUID,
     invitation_id: uuid.UUID,
-    user: Any | None = None,
+    user: Any,
 ) -> None:
     """Revoke one pending organization reviewer invitation."""
+    check_admin(user)
     with get_session() as session:
         invitation = session.get(BetaInvitation, invitation_id)
         if (
@@ -460,19 +418,6 @@ def revoke_organization_reviewer_invitation(
             or invitation.status != "pending"
         ):
             raise ValueError("Pending reviewer invitation not found")
-        if user is not None:
-            if getattr(user, "platform_role", None) == PlatformRole.PLATFORM_ADMIN:
-                pass
-            elif (
-                membership := session.exec(
-                    select(OrganizationMembership).where(
-                        OrganizationMembership.organization_id == organization_id,
-                        OrganizationMembership.user_id == user.id,
-                        cast(Any, OrganizationMembership.revoked_at).is_(None),
-                    )
-                ).first()
-            ) is None or membership.role != OrganizationRole.ORG_ADMIN:
-                raise ValueError("Organization admin access required")
         invitation.status = "revoked"
         invitation.updated_at = datetime.now(UTC).replace(tzinfo=None)
         session.add(invitation)

@@ -24,7 +24,7 @@ from adaptive_pipeline import (
     WorkerUnavailableError,
     execute_candidate,
 )
-from auth_service import require_client_membership, require_role, require_ui_auth
+from auth_service import require_client_membership, require_ui_auth
 from config import get_settings
 from db_ops import get_session
 from dependencies import get_artifact_store
@@ -663,7 +663,7 @@ def update_mapping_column_from_editor(
     lookup_source_table: str = Form(""),
     lookup_key: str = Form(""),
     lookup_value: str = Form(""),
-    user: Any = Depends(require_role("reviewer")),
+    user: Any = Depends(require_ui_auth),
     _: None = Depends(require_mapping_spec_access),
 ) -> Any:
     """Save one guided mapping edit after validating catalog selections."""
@@ -690,7 +690,7 @@ def save_mapping_feedback_from_review(
     spec_id: uuid.UUID,
     column_id: uuid.UUID,
     comment: str = Form(...),
-    user: Any = Depends(require_role("reviewer")),
+    user: Any = Depends(require_ui_auth),
     _: None = Depends(require_mapping_spec_access),
 ) -> Any:
     """Persist reviewer feedback for one proposed mapping field."""
@@ -710,7 +710,7 @@ def save_mapping_feedback_from_review(
 def rerun_mapping_from_review(
     request: Request,
     spec_id: uuid.UUID,
-    user: Any = Depends(require_role("reviewer")),
+    user: Any = Depends(require_ui_auth),
     _: None = Depends(require_mapping_spec_access),
 ) -> Any:
     """Create and propose a revision using the saved field feedback."""
@@ -729,7 +729,7 @@ def rerun_mapping_from_review(
 def mapping_confirm(
     request: Request,
     spec_id: uuid.UUID,
-    user: Any = Depends(require_role("admin")),
+    user: Any = Depends(require_ui_auth),
     _: None = Depends(require_mapping_spec_access),
 ) -> Any:
     """Approve the reviewed mapping and produce its target-schema output."""
@@ -950,7 +950,7 @@ def results_code_page(
 def results_confirm(
     request: Request,
     run_id: uuid.UUID,
-    user: Any = Depends(require_role("admin")),
+    user: Any = Depends(require_ui_auth),
     _: None = Depends(require_execution_run_access),
 ) -> Any:
     """Confirm the results and finish the workflow."""

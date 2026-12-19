@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, cast
 from urllib.error import HTTPError, URLError
@@ -13,6 +13,7 @@ from urllib.request import urlopen
 
 import httpx
 import jwt
+from authorization import check_admin
 from config import get_settings
 from dotenv import load_dotenv
 from fastapi import Depends, HTTPException, Request
@@ -120,11 +121,8 @@ def authenticate_clerk_session(token: str) -> Any:
         if user is not None:
             user.email = email
             user.name = name or user.name
-            user.platform_role = (
-                PlatformRole.PLATFORM_ADMIN
-                if email in BOOTSTRAP_ADMIN_EMAILS
-                else PlatformRole.USER
-            )
+            if email in BOOTSTRAP_ADMIN_EMAILS:
+                user.platform_role = PlatformRole.PLATFORM_ADMIN
             user.last_login_at = now
             session.add(user)
             session.commit()
@@ -316,18 +314,10 @@ def require_ui_auth(request: Request) -> Any:
     return user
 
 
-def require_role(*allowed_roles: str) -> Callable[[Any], Any]:
-    def checker(user: Any = Depends(require_auth)) -> Any:
-        from models import PlatformRole
-
-        if (
-            "admin" in allowed_roles
-            and user.platform_role != PlatformRole.PLATFORM_ADMIN
-        ):
-            raise HTTPException(403, "Requires platform admin access")
-        return user
-
-    return checker
+def require_admin(user: Any = Depends(require_auth)) -> Any:
+    """HTTP adapter for the application's two-role policy."""
+    check_admin(user)
+    return user
 
 
 def require_client_membership(

@@ -15,7 +15,7 @@
   </form>
 </div>
 {% set invite_organizations = organizations | selectattr('can_edit_credentials') | list %}
-{% if invite_organizations or user.platform_role.value == "platform_admin" %}
+{% if user.platform_role.value == "platform_admin" %}
 <div class="card">
   <h2>Invite user</h2>
   <p class="muted">Invited users are added as members of the selected organization.</p>
@@ -56,7 +56,7 @@
     <span id="key-status-{{ organization.id }}" aria-live="polite"></span>
   </form>
   {% else %}
-  <p class="muted">Only an organization admin can edit provider credentials.</p>
+  <p class="muted">Organization membership is required to edit provider credentials.</p>
   {% endif %}
 
 </div>

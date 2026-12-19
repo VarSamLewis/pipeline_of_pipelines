@@ -104,6 +104,12 @@ sequenceDiagram
 
 ## Boundaries and guarantees
 
+- **Permissions:** there are two application roles: admin and user. Only admins
+  manage users, invitations, roles, and memberships. Organization members can
+  perform the full mapping/execution/review workflow and configure their provider.
+  Membership still scopes tenant data; a legacy organization-admin membership
+  does not grant platform-administration powers. Existing stored `platform_admin`
+  values remain compatible; no organization administrator is promoted globally.
 - **Mapping versions:** approval freezes a mapping's contents. Create a draft
   revision with `POST /mapping-specs/{id}/revisions`, the mapping page's
   **Create draft revision** action, or `pop revise mapping.json --output draft.json`.

@@ -56,6 +56,7 @@ packages = ["pop_cli", "repositories", "routers"]
 package-dir = {"" = "backend/src"}
 py-modules = [
     "app",
+    "authorization",
     "adaptive_pipeline",
     "artifact_store",
     "codegen",
