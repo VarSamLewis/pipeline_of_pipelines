@@ -63,6 +63,7 @@
               <div><dt>Validation</dt><dd>{% if column.tests %}{{ column.tests|join(", ") }}{% elif column.target_definition.required %}Required target field{% else %}No validation proposed{% endif %}</dd></div>
               <div><dt>Confidence</dt><dd>{% if column.confidence is not none %}{{ "%.0f"|format(column.confidence * 100) }}%{% else %}Not scored{% endif %}</dd></div>
             </dl>
+            {% if mapping.status in ['draft', 'proposed'] %}
             <details class="mapping-advanced">
               <summary>Edit mapping</summary>
               <form class="mapping-editor-row" hx-post="/mapping/{{ spec_id }}/columns/{{ column.id }}" hx-target="#save-status-{{ column.id }}" hx-swap="innerHTML">
@@ -73,6 +74,7 @@
                 <div class="mapping-editor-footer"><button class="btn btn-sm" type="submit">Save mapping</button><span id="save-status-{{ column.id }}" aria-live="polite"></span></div>
               </form>
             </details>
+            {% endif %}
             <div class="mapping-feedback-actions"><button class="btn btn-sm" type="button" onclick="toggleFeedback('list-feedback-{{ column.id }}')">Request change</button></div>
             <form id="list-feedback-{{ column.id }}" class="mapping-feedback" hidden hx-post="/mapping/{{ spec_id }}/columns/{{ column.id }}/feedback" hx-target="#feedback-status-{{ column.id }}" hx-swap="innerHTML">
               <label for="feedback-{{ column.id }}">What should change?</label><textarea id="feedback-{{ column.id }}" name="comment" required placeholder="Describe the requested mapping change."></textarea><div class="mapping-feedback-actions"><button class="btn btn-primary btn-sm" type="submit">Save feedback</button><span id="feedback-status-{{ column.id }}" aria-live="polite"></span></div>
@@ -95,6 +97,7 @@
     <aside class="mapping-summary card">
       <p class="eyebrow">Mapping version {{ mapping.version }}</p><h2>Next action</h2>
       <p class="muted">Saved feedback is included when a revised proposal is generated.</p>
+      <form hx-post="/mapping/{{ spec_id }}/revisions" hx-target="#mapping-result"><button class="btn" type="submit">Create draft revision</button></form>
       <form hx-post="/mapping/{{ spec_id }}/rerun" hx-target="#mapping-result" hx-swap="innerHTML" hx-indicator="#rerun-progress"><button class="btn btn-primary" type="submit">Rerun mapping with feedback</button><span id="rerun-progress" class="htmx-indicator progress-indicator"><span class="spinner" aria-hidden="true"></span>Creating a revised proposal…</span></form>
       <form hx-post="/mapping/{{ spec_id }}/confirm" hx-target="#mapping-result" hx-swap="innerHTML" hx-indicator="#mapping-progress"><button class="btn" type="submit">Approve mapping and run</button><span id="mapping-progress" class="htmx-indicator progress-indicator"><span class="spinner" aria-hidden="true"></span>Generating and running…</span></form>
       <a class="btn" href="/mapping">Create another mapping</a><div id="mapping-result" class="mapping-result"></div>

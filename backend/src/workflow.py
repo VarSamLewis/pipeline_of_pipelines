@@ -87,6 +87,7 @@ from repositories.executions import (
 from repositories.executions import (
     reject_result as reject_result_record,
 )
+from repositories.mappings import create_revision, lock_mapping, require_editable
 from sqlmodel import select
 
 
@@ -785,17 +786,7 @@ def rerun_mapping_with_feedback(spec_id: uuid.UUID) -> uuid.UUID:
             for item in feedback
             if item.mapping_column_id in columns
         ]
-        target_schema = TargetSchema.model_validate(spec.target_schema_json)
-        revision = create_mapping_spec(
-            session,
-            client_id=spec.client_id,
-            source_raw_file_ids=[
-                uuid.UUID(str(item)) for item in spec.source_raw_file_ids
-            ],
-            target_schema=target_schema,
-            description=f"Revision {spec.version + 1} of mapping {spec.id}",
-            version=spec.version + 1,
-        )
+        revision = create_revision(session, spec_id)
         for item in feedback:
             item.rerun_mapping_spec_id = revision.id
             session.add(item)
@@ -813,9 +804,7 @@ def approve_mapping(
 ) -> MappingSpec:
     """Apply the mapping-approval transition."""
     with get_session() as session:
-        spec = get_mapping_spec(session, spec_id)
-        if spec is None:
-            raise ValueError("Mapping spec not found")
+        lock_mapping(session, spec_id)
         mapping_spec = load_mapping_spec(spec_id)
         target_schema = load_target_schema_from_spec(mapping_spec)
         expression_errors = validate_mapping_expression_dtypes(
@@ -951,9 +940,7 @@ def reject_mapping(
 ) -> MappingSpec:
     """Apply the mapping-rejection transition."""
     with get_session() as session:
-        spec = get_mapping_spec(session, spec_id)
-        if spec is None:
-            raise ValueError("Mapping spec not found")
+        spec = require_editable(session, spec_id)
         spec.status = MappingSpecStatus.REJECTED
         if reason:
             actor = f" by {reviewer}" if reviewer else ""
@@ -1086,7 +1073,7 @@ def update_mapping_column_from_editor(
         raise ValueError("Selected lookup table is not in the catalog")
 
     with get_session() as session:
-        spec = get_mapping_spec(session, spec_id)
+        spec = require_editable(session, spec_id)
         column = session.get(MappingColumn, column_id)
         if spec is None or column is None or column.mapping_spec_id != spec.id:
             raise ValueError("Mapping column not found")
@@ -1101,6 +1088,15 @@ def update_mapping_column_from_editor(
             column.tests = [test.strip() for test in tests.split(",") if test.strip()]
         session.add(column)
         session.commit()
+
+
+def create_mapping_revision(spec_id: uuid.UUID) -> dict[str, Any]:
+    """Create a draft without changing an approved mapping or its artifacts."""
+    with get_session() as session:
+        revision = create_revision(session, spec_id)
+        revision_id = revision.id
+        session.commit()
+    return get_mapping_review(revision_id)
 
 
 def get_result_review(run_id: uuid.UUID) -> dict[str, Any]:

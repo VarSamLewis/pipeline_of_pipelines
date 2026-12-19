@@ -149,6 +149,26 @@ def push(
 
 
 @app.command()
+def revise(
+    mapping: Path = typer.Argument(..., help="Existing mapping JSON"),
+    output: Path = typer.Option(..., help="New draft mapping JSON"),
+) -> None:
+    """Create an editable draft revision without changing the original mapping."""
+    from pop_cli.workflow import document, identifier, write_document
+
+    try:
+        if output.exists():
+            raise ValueError("Revision output already exists")
+        spec_id = identifier(document(mapping)["id"])
+        with Api() as api:
+            revision = api.json("POST", f"/mapping-specs/{spec_id}/revisions")
+        write_document(output, revision)
+    except (RuntimeError, ValueError, OSError, KeyError, httpx.HTTPError) as exc:
+        _fail(exc)
+    typer.echo(f"Draft revision {revision['id']}; mapping: {output}")
+
+
+@app.command()
 def run(
     mapping: Path = typer.Argument(..., help="Reviewed and pushed mapping JSON"),
     reviewer: str = typer.Option(..., help="Reviewer name or email"),

@@ -213,8 +213,8 @@ def push(api: Api, path: Path, *, dry_run: bool = False) -> list[str]:
     local = document(path)
     spec_id = identifier(local["id"])
     remote = api.json("GET", f"/mapping-specs/{spec_id}")
-    if remote["status"] != "proposed":
-        raise ValueError("Only proposed mappings may be edited")
+    if remote["status"] not in {"draft", "proposed"}:
+        raise ValueError("Mapping is immutable; use pop revise to create a draft")
     remote_columns = {identifier(col["id"]): col for col in remote["columns"]}
     local_columns = local.get("columns", [])
     if {identifier(col["id"]) for col in local_columns} != set(remote_columns):

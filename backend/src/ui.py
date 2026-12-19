@@ -63,6 +63,7 @@ from workflow import (
     PartialProposalError,
     approve_mapping,
     approve_result,
+    create_mapping_revision,
     create_organization,
     get_client_file_library,
     get_mapping_review,
@@ -770,6 +771,18 @@ def mapping_confirm(
             headers={"X-Pipeline-Error": "true"},
         )
     return _htmx_redirect(request, f"/results/{run_id}")
+
+
+@router.post("/mapping/{spec_id}/revisions")
+def mapping_revision(
+    request: Request,
+    spec_id: uuid.UUID,
+    user: Any = Depends(require_ui_auth),
+    _: None = Depends(require_mapping_spec_access),
+) -> Response:
+    """Start an editable draft while preserving the reviewed version."""
+    revision = create_mapping_revision(spec_id)
+    return _htmx_redirect(request, f"/mapping/{revision['id']}")
 
 
 @router.post("/mapping/{spec_id}/reject")

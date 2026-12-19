@@ -590,16 +590,13 @@ def propose_mapping_spec(
 ) -> MappingSpec:
     """Generate a proposed mapping specification from evidence and profiles."""
     from db_ops import (
-        delete_mapping_columns,
         get_mapping_spec,
         get_spreadsheet_profile,
         search_evidence_by_text,
-        update_mapping_spec_status,
     )
+    from repositories.mappings import require_editable
 
-    spec = get_mapping_spec(session, mapping_spec_id)
-    if spec is None:
-        raise ValueError(f"Mapping spec not found: {mapping_spec_id}")
+    spec = require_editable(session, mapping_spec_id)
 
     raw_files = [
         session.get(__import__("models").RawFile, rid)
@@ -681,7 +678,6 @@ def propose_mapping_spec(
             "LLM mapping failed validation: " + "; ".join(validation_errors)
         )
 
-    delete_mapping_columns(session, mapping_spec_id)
     columns = [
         {
             "target_table": m.target_table,
@@ -704,16 +700,15 @@ def propose_mapping_spec(
         }
         for m in proposed
     ]
-    from db_ops import create_mapping_columns
+    from db_ops import create_mapping_columns, delete_mapping_columns
 
+    delete_mapping_columns(session, mapping_spec_id, commit=False)
     spec.context_evidence_ids = [str(item.id) for item in evidence_items]
     session.add(spec)
-    create_mapping_columns(session, mapping_spec_id, columns)
-    update_mapping_spec_status(
-        session,
-        mapping_spec_id,
-        MappingSpecStatus.PROPOSED,
-    )
+    create_mapping_columns(session, mapping_spec_id, columns, commit=False)
+    spec.status = MappingSpecStatus.PROPOSED
+    session.add(spec)
+    session.commit()
 
     refreshed = get_mapping_spec(session, mapping_spec_id)
     if refreshed is None:
