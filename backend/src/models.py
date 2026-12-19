@@ -553,6 +553,12 @@ class MappingSpec(SQLModel, table=True):
     id: uuid.UUID = SQLField(default_factory=uuid.uuid4, primary_key=True)
     client_id: uuid.UUID = SQLField(foreign_key="client.id", index=True)
     version: int = SQLField(default=1)
+    parent_mapping_spec_id: uuid.UUID | None = SQLField(
+        default=None, foreign_key="mappingspec.id", index=True
+    )
+    root_mapping_spec_id: uuid.UUID | None = SQLField(
+        default=None, foreign_key="mappingspec.id", index=True
+    )
     status: MappingSpecStatus = SQLField(default=MappingSpecStatus.DRAFT)
     source_raw_file_ids: list[uuid.UUID] = SQLField(
         default_factory=list,

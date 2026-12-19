@@ -911,9 +911,12 @@ def approve_mapping_spec(
     """Approve a proposed mapping specification."""
     from datetime import datetime
 
-    spec = session.get(MappingSpec, mapping_spec_id)
-    if spec is None:
-        return None
+    from repositories.mappings import lock_mapping, require_editable
+
+    spec = lock_mapping(session, mapping_spec_id)
+    if spec.status == MappingSpecStatus.APPROVED:
+        return spec
+    require_editable(session, mapping_spec_id)
     spec.status = MappingSpecStatus.APPROVED
     spec.approved_by = reviewer
     spec.approved_at = datetime.now(UTC)
@@ -945,6 +948,8 @@ def create_mapping_columns(
     session: Session,
     mapping_spec_id: uuid.UUID,
     columns: list[dict[str, Any]],
+    *,
+    commit: bool = True,
 ) -> Sequence[MappingColumn]:
     """Bulk-create column mappings within a specification."""
     records = []
@@ -972,7 +977,7 @@ def create_mapping_columns(
         )
         session.add(record)
         records.append(record)
-    session.commit()
+    session.commit() if commit else session.flush()
     for record in records:
         session.refresh(record)
     return records
@@ -988,11 +993,13 @@ def get_mapping_columns(
     ).all()
 
 
-def delete_mapping_columns(session: Session, mapping_spec_id: uuid.UUID) -> None:
+def delete_mapping_columns(
+    session: Session, mapping_spec_id: uuid.UUID, *, commit: bool = True
+) -> None:
     """Remove all column mappings for a specification."""
     for col in get_mapping_columns(session, mapping_spec_id):
         session.delete(col)
-    session.commit()
+    session.commit() if commit else session.flush()
 
 
 # ---------------------------------------------------------------------------

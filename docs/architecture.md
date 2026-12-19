@@ -104,6 +104,11 @@ sequenceDiagram
 
 ## Boundaries and guarantees
 
+- **Mapping versions:** approval freezes a mapping's contents. Create a draft
+  revision with `POST /mapping-specs/{id}/revisions`, the mapping page's
+  **Create draft revision** action, or `pop revise mapping.json --output draft.json`.
+  Revisions retain ancestry, copy columns to new IDs, and require fresh approval.
+  Family version allocation and mapping edits/approval use row locks.
 - **Model responsibility:** interpret transformation intent and generate the entire
   script. Mapping expressions are suggestions, not executable templates.
 - **Application responsibility:** enforce access and approval gates, check syntax

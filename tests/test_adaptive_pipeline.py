@@ -101,6 +101,80 @@ def test_only_complete_scripts_are_accepted() -> None:
     assert validate_script_proposal({"script": _SCRIPT}) == _SCRIPT
 
 
+def test_approved_mapping_requires_an_independent_revision(
+    client: TestClient,
+    registered_client: dict,
+    client_with_schema: dict,
+    ingested_batch: dict,
+    mock_openai: None,
+) -> None:
+    spec_id = _approved_spec(
+        client, registered_client, client_with_schema, ingested_batch
+    )
+    original = client.get(f"/mapping-specs/{spec_id}").json()
+    column_id = original["columns"][0]["id"]
+    edited = client.patch(
+        f"/mapping-specs/{spec_id}/columns/{column_id}",
+        json={"transformation_logic": "unreviewed"},
+    )
+    assert edited.status_code == 409
+    edited = client.post(
+        f"/mapping/{spec_id}/columns/{column_id}",
+        data={"transformation_logic": "unreviewed"},
+    )
+    assert edited.status_code == 422
+    assert client.post(f"/mapping-specs/{spec_id}/propose").status_code == 404
+    revision = client.post(f"/mapping-specs/{spec_id}/revisions").json()
+    assert revision["version"] == original["version"] + 1
+    assert revision["status"] == "draft"
+    assert revision["approved_by"] is None
+    assert revision["parent_mapping_spec_id"] == spec_id
+    assert revision["target_schema_json"] == original["target_schema_json"]
+    assert revision["source_raw_file_ids"] == original["source_raw_file_ids"]
+    for before, after in zip(original["columns"], revision["columns"], strict=True):
+        assert before["id"] != after["id"]
+        assert {k: v for k, v in before.items() if k != "id"} == {
+            k: v for k, v in after.items() if k != "id"
+        }
+    revision_id = revision["id"]
+    assert (
+        client.patch(
+            f"/mapping-specs/{revision_id}/columns/{revision['columns'][0]['id']}",
+            json={"transformation_logic": "new draft"},
+        ).status_code
+        == 200
+    )
+    assert client.get(f"/mapping-specs/{spec_id}").json() == original
+    from adaptive_pipeline import _reserve_attempt
+
+    with pytest.raises(ValueError, match="Approve the mapping"):
+        _reserve_attempt(uuid.UUID(revision_id))
+
+
+def test_concurrent_revisions_allocate_unique_family_versions(
+    client: TestClient,
+    registered_client: dict,
+    client_with_schema: dict,
+    ingested_batch: dict,
+    mock_openai: None,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from workflow import create_mapping_revision
+
+    spec_id = _approved_spec(
+        client, registered_client, client_with_schema, ingested_batch
+    )
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        revisions = list(
+            executor.map(create_mapping_revision, [uuid.UUID(spec_id)] * 2)
+        )
+    assert {revision["version"] for revision in revisions} == {2, 3}
+    descendant = create_mapping_revision(uuid.UUID(revisions[0]["id"]))
+    assert descendant["version"] == 4
+    assert descendant["root_mapping_spec_id"] == spec_id
+
+
 @pytest.mark.parametrize("route", ["/mapping/{}/confirm", "/mapping-specs/{}/execute"])
 @pytest.mark.parametrize(
     "stage, status, diagnostic",

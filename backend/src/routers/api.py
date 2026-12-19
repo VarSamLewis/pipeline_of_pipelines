@@ -103,11 +103,13 @@ from repositories.clients import (
     get_client_by_id,
     get_ingestion_batch,
 )
+from repositories.mappings import require_editable
 from sqlalchemy import desc
 from starlette.datastructures import URL
 from workflow import (
     approve_mapping,
     approve_result,
+    create_mapping_revision,
     generate_artifacts,
     get_generated_artifact_filename,
     get_mapping_review,
@@ -1507,9 +1509,10 @@ def update_mapping_column_endpoint(
     from models import MappingColumn
 
     with get_session() as session:
-        spec = get_mapping_spec(session, spec_id)
-        if spec is None:
-            raise HTTPException(status_code=404, detail="Mapping spec not found")
+        try:
+            require_editable(session, spec_id)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
         column = session.get(MappingColumn, column_id)
         if column is None or column.mapping_spec_id != spec_id:
             raise HTTPException(status_code=404, detail="Mapping column not found")
@@ -1533,6 +1536,20 @@ def update_mapping_column_endpoint(
             "polars_expression": column.polars_expression,
             "tests": column.tests,
         }
+
+
+@app.post(
+    "/mapping-specs/{spec_id}/revisions",
+    dependencies=[Depends(require_mapping_spec_access)],
+)
+def create_mapping_revision_endpoint(
+    spec_id: uuid.UUID, user: Any = Depends(require_auth)
+) -> dict[str, Any]:
+    """Fork a mapping into an unapproved draft with independent column IDs."""
+    try:
+        return create_mapping_revision(spec_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
 
 
 @app.post(
