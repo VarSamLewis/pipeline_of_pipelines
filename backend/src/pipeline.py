@@ -7,12 +7,12 @@ evaluates its outputs and persists validation and lineage metadata.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC
 from typing import Any
 
 import polars as pl
 from db_ops import get_session
 from models import ExecutionStatus, TargetSchema
+from repositories import executions
 
 # ---------------------------------------------------------------------------
 # Validation and quality
@@ -158,23 +158,12 @@ def record_execution_run(
     target_environment: str,
 ) -> uuid.UUID:
     """Create an ExecutionRun record and return its UUID."""
-    from datetime import datetime
-
-    from models import ExecutionRun
-
-    run = ExecutionRun(
-        client_id=client_id,
-        organization_id=organization_id,
-        mapping_spec_id=spec_id,
-        target_environment=target_environment,
-        status=ExecutionStatus.RUNNING,
-        started_at=datetime.now(UTC),
-    )
     with get_session() as session:
-        session.add(run)
+        run_id = executions.record_execution_run(
+            session, client_id, spec_id, organization_id, target_environment
+        )
         session.commit()
-        session.refresh(run)
-        return run.id
+        return run_id
 
 
 def finish_execution_run(
@@ -183,18 +172,8 @@ def finish_execution_run(
     error_message: str | None = None,
 ) -> None:
     """Finalize a persisted execution run after success or failure."""
-    from datetime import datetime
-
-    from models import ExecutionRun
-
     with get_session() as session:
-        run = session.get(ExecutionRun, run_id)
-        if run is None:
-            return
-        run.status = status
-        run.error_message = error_message
-        run.finished_at = datetime.now(UTC)
-        session.add(run)
+        executions.finish_execution_run(session, run_id, status, error_message)
         session.commit()
 
 
@@ -203,23 +182,10 @@ def record_validation_results(
     test_results: list[dict[str, Any]],
 ) -> list[uuid.UUID]:
     """Persist validation results linked to an execution run."""
-    from datetime import datetime
-
-    from models import ValidationResult as VRModel
-
-    ids: list[uuid.UUID] = []
     with get_session() as session:
-        for result in test_results:
-            vr = VRModel(
-                execution_run_id=execution_run_id,
-                test_name=result["test_name"],
-                severity=result["severity"],
-                passed=result["passed"],
-                details=result["details"],
-                recorded_at=datetime.now(UTC),
-            )
-            session.add(vr)
-            ids.append(vr.id)
+        ids = executions.record_validation_results(
+            session, execution_run_id, test_results
+        )
         session.commit()
     return ids
 
@@ -231,34 +197,9 @@ def record_staging_metadata(
     target_schema: TargetSchema,
 ) -> list[uuid.UUID]:
     """Persist staging table and column metadata with lineage links."""
-    from models import StagingColumn, StagingTable
-
-    ids: list[uuid.UUID] = []
     with get_session() as session:
-        mapping_columns_by_target = {
-            (mapping["target_table"], mapping["target_column"]): mapping
-            for mapping in mapping_columns
-        }
-        for table_name, df in target_dfs.items():
-            st = StagingTable(
-                execution_run_id=execution_run_id,
-                table_name=table_name,
-                row_count=len(df),
-            )
-            session.add(st)
-            session.flush()
-            ids.append(st.id)
-
-            for col in df.columns:
-                mc = mapping_columns_by_target.get((table_name, col))
-                sc = StagingColumn(
-                    staging_table_id=st.id,
-                    mapping_column_id=uuid.UUID(mc["id"]) if mc else None,
-                    column_name=col,
-                    polars_dtype=str(df[col].dtype),
-                    null_count=int(df[col].null_count()),
-                    unique_count=int(df[col].n_unique()),
-                )
-                session.add(sc)
+        ids = executions.record_staging_metadata(
+            session, execution_run_id, target_dfs, mapping_columns, target_schema
+        )
         session.commit()
     return ids
