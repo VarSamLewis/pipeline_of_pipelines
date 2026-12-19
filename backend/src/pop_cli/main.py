@@ -180,7 +180,31 @@ def run(
             result = run_mapping(api, mapping, reviewer, output_dir)
     except (RuntimeError, ValueError, OSError, KeyError, httpx.HTTPError) as exc:
         _fail(exc)
-    typer.echo(f"Execution {result['execution_run_id']}; files: {output_dir}")
+    typer.echo(
+        f"Execution {result['execution_run_id']}: {result.get('status', 'success')}; "
+        f"review: {result.get('review_status', 'pending')}; files: {output_dir}"
+    )
+
+
+@app.command()
+def review(
+    run_id: str = typer.Argument(..., help="Successful execution run UUID"),
+    reject: bool = typer.Option(False, help="Reject instead of approving results"),
+    reason: str = typer.Option("", help="Reason for rejection"),
+) -> None:
+    """Record a human decision without changing the execution outcome."""
+    from pop_cli.workflow import identifier
+
+    try:
+        run_id = identifier(run_id)
+        action = "reject" if reject else "approve"
+        with Api() as api:
+            result = api.json(
+                "POST", f"/execution-runs/{run_id}/{action}", json={"reason": reason}
+            )
+    except (RuntimeError, ValueError, httpx.HTTPError) as exc:
+        _fail(exc)
+    typer.echo(f"Execution: {result['status']}; review: {result['review_status']}")
 
 
 if __name__ == "__main__":

@@ -16,7 +16,10 @@
       <section class="card">
         <h2>Run summary</h2>
         <div class="client-file-summary">
-          <div><strong>Status</strong><span>{{ run.status.value|title }}</span></div>
+          <div><strong>Execution</strong><span>{{ run.status.value|title }}</span></div>
+          <div><strong>Review</strong><span>{{ run.review_status.value|title }}</span></div>
+          {% if run.reviewed_at %}<div><strong>Reviewed</strong><span>{{ run.reviewed_at }} by {{ run.reviewed_by_user_id }}</span></div>{% endif %}
+          {% if run.review_reason %}<div><strong>Review reason</strong><span>{{ run.review_reason }}</span></div>{% endif %}
           <div><strong>Output tables</strong><span>{{ csv_files|length }}</span></div>
           <div><strong>Validation results</strong><span>{{ validation_results|length }}</span></div>
           <div><strong>Mapping version</strong><span>{{ run.mapping_spec_id }}</span></div>
@@ -60,8 +63,13 @@
       <p class="eyebrow">Result actions</p>
       <h2>Next action</h2>
       <p class="muted">Confirm when the generated output and validation results are ready for delivery.</p>
+      {% if run.status.value == 'success' and run.review_status.value == 'pending' %}
       <form hx-post="/results/{{ run_id }}/confirm" hx-target="#results-action-result" hx-swap="innerHTML"><button class="btn btn-primary" type="submit">Accept results</button></form>
-      <form hx-post="/results/{{ run_id }}/reject" hx-target="#results-action-result" hx-swap="innerHTML"><button class="btn" type="submit">Return to mapping review</button></form>
+      <form hx-post="/results/{{ run_id }}/reject" hx-target="#results-action-result" hx-swap="innerHTML"><label for="review-reason">Reason for rejection</label><input id="review-reason" name="reason" type="text"><button class="btn" type="submit">Reject and return to mapping review</button></form>
+      {% else %}
+      <p class="muted">Review: {{ run.review_status.value }}. Only successful executions awaiting review can be accepted or rejected.</p>
+      <a class="btn" href="/mapping/{{ run.mapping_spec_id }}">View mapping and create revision</a>
+      {% endif %}
       <div id="results-action-result" class="mapping-result"></div>
     </aside>
   </div>

@@ -128,7 +128,7 @@ def test_members_can_manage_their_provider_but_not_other_organizations(
     )
     assert response.status_code == 200
     with get_session() as session:
-        organization = Organization(name="Another tenant")
+        organization = Organization(name=f"Another tenant {uuid.uuid4()}")
         session.add(organization)
         session.flush()
         other_client = Client(name="Another client", organization_id=organization.id)
@@ -149,3 +149,88 @@ def test_members_can_manage_their_provider_but_not_other_organizations(
         },
     )
     assert response.status_code == 403
+
+
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+@pytest.mark.parametrize("interface", ["api", "browser"])
+def test_result_review_preserves_execution_truth(
+    client: TestClient, member_context, decision: str, interface: str
+) -> None:
+    from datetime import UTC, datetime
+
+    from db_ops import get_session
+    from models import ExecutionRun, ExecutionStatus
+
+    user, spec, registered = member_context
+    finished = datetime.now(UTC).replace(tzinfo=None)
+    with get_session() as session:
+        run = ExecutionRun(
+            client_id=spec.client_id,
+            mapping_spec_id=spec.id,
+            organization_id=uuid.UUID(registered["organization_id"]),
+            status=ExecutionStatus.SUCCESS,
+            finished_at=finished,
+        )
+        session.add(run)
+        session.commit()
+        session.refresh(run)
+    if interface == "api":
+        path = f"/execution-runs/{run.id}/{decision}"
+        response = client.post(path, json={"reason": "Business mismatch"})
+        assert response.status_code == 200, response.text
+    else:
+        action = "confirm" if decision == "approve" else "reject"
+        path = f"/results/{run.id}/{action}"
+        response = client.post(
+            path, data={"reason": "Business mismatch"}, follow_redirects=False
+        )
+        assert response.status_code == (200 if decision == "approve" else 303)
+    actual = client.get(f"/execution-runs/{run.id}").json()
+    assert actual["status"] == "success"
+    assert actual["review_status"] == (
+        "approved" if decision == "approve" else "rejected"
+    )
+    assert actual["finished_at"] == finished.isoformat()
+    assert actual["reviewed_by_user_id"] == str(user.id)
+    assert actual["reviewed_at"]
+    if decision == "reject":
+        assert actual["review_reason"] == "Business mismatch"
+    # A retry cannot overwrite the original decision metadata.
+    repeated = client.post(
+        f"/execution-runs/{run.id}/{decision}", json={"reason": "different"}
+    )
+    assert repeated.status_code == 200
+    assert client.get(f"/execution-runs/{run.id}").json() == actual
+    opposite = "reject" if decision == "approve" else "approve"
+    assert (
+        client.post(f"/execution-runs/{run.id}/{opposite}", json={}).status_code == 422
+    )
+
+
+@pytest.mark.parametrize(
+    "status", ["pending", "running", "failed", "timed_out", "cancelled"]
+)
+def test_unsuccessful_executions_cannot_be_reviewed(
+    client: TestClient, member_context, status: str
+) -> None:
+    from db_ops import get_session
+    from models import ExecutionRun, ExecutionStatus
+
+    _, spec, _ = member_context
+    with get_session() as session:
+        run = ExecutionRun(
+            client_id=spec.client_id,
+            mapping_spec_id=spec.id,
+            status=ExecutionStatus(status),
+        )
+        session.add(run)
+        session.commit()
+        session.refresh(run)
+    for decision in ("approve", "reject"):
+        response = client.post(f"/execution-runs/{run.id}/{decision}", json={})
+        assert response.status_code == 422, response.text
+    assert client.post(f"/results/{run.id}/confirm").status_code == 422
+    actual = client.get(f"/execution-runs/{run.id}").json()
+    assert actual["status"] == status
+    assert actual["review_status"] == "pending"
+    assert actual["reviewed_at"] is None

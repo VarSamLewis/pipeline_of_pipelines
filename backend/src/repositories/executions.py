@@ -10,12 +10,13 @@ import polars as pl
 from models import (
     ExecutionRun,
     ExecutionStatus,
+    ResultReviewStatus,
     StagingColumn,
     StagingTable,
     TargetSchema,
     ValidationResult,
 )
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 
 def record_execution_run(
@@ -116,31 +117,30 @@ def record_staging_metadata(
     return ids
 
 
-def approve_result(session: Session, run_id: uuid.UUID) -> ExecutionRun:
-    """Apply the result-approval transition in the caller's transaction."""
-    run = session.get(ExecutionRun, run_id)
+def review_result(
+    session: Session,
+    run_id: uuid.UUID,
+    status: ResultReviewStatus,
+    reviewer_user_id: uuid.UUID,
+    reason: str = "",
+) -> ExecutionRun:
+    """Record one decision without rewriting execution truth or completion time."""
+    run = session.exec(
+        select(ExecutionRun).where(ExecutionRun.id == run_id).with_for_update()
+    ).first()
     if run is None:
         raise ValueError("Execution run not found")
-    run.status = ExecutionStatus.SUCCESS
-    run.finished_at = datetime.datetime.now(datetime.UTC)
+    if run.status != ExecutionStatus.SUCCESS:
+        raise ValueError("Only successful executions can be reviewed")
+    if run.review_status != ResultReviewStatus.PENDING:
+        if run.review_status == status:
+            return run
+        raise ValueError("Result review is final; create a new mapping revision")
+    run.review_status = status
+    run.reviewed_by_user_id = reviewer_user_id
+    run.reviewed_at = datetime.datetime.now(datetime.UTC)
+    run.review_reason = reason.strip() or None
     session.add(run)
     session.flush()
     session.refresh(run)
-    return run
-
-
-def reject_result(
-    session: Session,
-    run_id: uuid.UUID,
-    reason: str = "",
-) -> ExecutionRun:
-    """Apply the result-rejection transition in the caller's transaction."""
-    run = session.get(ExecutionRun, run_id)
-    if run is None:
-        raise ValueError("Execution run not found")
-    run.status = ExecutionStatus.FAILED
-    run.finished_at = datetime.datetime.now(datetime.UTC)
-    run.logs = {**(run.logs or {}), "rejection_reason": reason}
-    session.add(run)
-    session.flush()
     return run
