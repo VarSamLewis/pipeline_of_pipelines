@@ -146,9 +146,23 @@ sequenceDiagram
 
 ## Code map
 
+Uploads (API, browser, local folders and Drive snapshots) use
+`services/ingestion.py` for quotas, MIME detection and raw-file registration.
+JSON patches and guided browser edits use `services/mappings.py` for the same
+catalog/type validation. Repositories flush within caller-owned transactions;
+`database.py` constructs connections without importing business operations.
+
+This is an incremental extraction: legacy query/admin handlers and other workflow
+operations still contain SQL. `tests/test_architecture.py` explicitly allowlists
+those handlers and prevents new HTTP database access or repository commits. Remove
+entries as those handlers migrate; do not expand the list for new features.
+
 | Area | Main files |
 | --- | --- |
-| HTTP entry points | `backend/src/app.py`, `backend/src/ui.py`, `backend/src/routers/api.py` |
+| Application composition | `backend/src/app.py` |
+| HTTP adapters | `backend/src/routers/web.py`, `backend/src/routers/auth.py`, `backend/src/routers/api.py` |
+| Shared upload and edit services | `backend/src/services/ingestion.py`, `backend/src/services/mappings.py` |
+| Connection construction and persistence | `backend/src/database.py`, `backend/src/repositories/` |
 | Workflow and mapping representation | `backend/src/workflow.py`, `backend/src/mapping_specs.py` |
 | Ingestion and evidence | `backend/src/parser.py`, `backend/src/db_ops.py` |
 | Mapping proposals | `backend/src/mapping.py` |

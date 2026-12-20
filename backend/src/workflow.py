@@ -33,7 +33,6 @@ from db_ops import (
     approve_mapping_spec,
     create_mapping_feedback,
     create_mapping_spec,
-    create_raw_file,
     get_mapping_spec,
     get_raw_file_by_id,
     get_session,
@@ -44,9 +43,7 @@ from db_ops import (
 from dependencies import get_artifact_store, get_object_store
 from file_ops import (
     ObjectStore,
-    compute_sha256,
     detect_file_type,
-    store_raw_upload,
 )
 from mapping import propose_mapping_spec, validate_mapping_expression_dtypes
 from mapping_specs import load_mapping_spec, load_target_schema_from_spec
@@ -85,6 +82,8 @@ from repositories.clients import (
 )
 from repositories.executions import review_result
 from repositories.mappings import create_revision, lock_mapping, require_editable
+from services.ingestion import read_upload, store_upload
+from services.mappings import MappingColumnUpdate, update_mapping_column
 from sqlmodel import select
 
 
@@ -434,40 +433,16 @@ def _store_raw_file(
     object_store: ObjectStore,
 ) -> uuid.UUID:
     """Store one uploaded file in object storage and register a RawFile record."""
-    filename = upload.filename or "unknown"
-    contents = upload.file.read()
-    sha256 = compute_sha256(contents)
-    file_type = detect_file_type(filename, contents)
-    mime_type = upload.content_type or "application/octet-stream"
-    if file_type == "csv":
-        mime_type = "text/csv"
-    elif file_type == "xlsx":
-        mime_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-
-    organization = session.get(Organization, client.organization_id)
-    if organization is None:
-        raise ValueError("Client organization not found")
-    storage_key = store_raw_upload(
+    raw_file = store_upload(
+        session,
+        client,
+        batch_id,
         object_store,
-        organization.name,
-        str(organization.id),
-        client.name,
-        str(client.id),
-        filename,
-        contents,
+        filename=upload.filename or "unknown",
+        contents=read_upload(upload.file),
+        content_type=upload.content_type,
     )
-
-    raw_file = create_raw_file(
-        session=session,
-        client_id=client.id,
-        ingestion_batch_id=batch_id,
-        original_filename=filename,
-        storage_key=storage_key,
-        sha256=sha256,
-        size_bytes=len(contents),
-        mime_type=mime_type,
-        metadata={},
-    )
+    session.commit()
     return raw_file.id
 
 
@@ -555,6 +530,12 @@ def ingest_and_propose_many(
             if raw_file is None or raw_file.client_id != client.id:
                 raise ValueError("Selected stored file does not belong to this client")
             raw_files.append(raw_file)
+
+        if (
+            sum(source_sizes) + sum(file.size_bytes for file in raw_files)
+            > settings.max_total_upload_size_bytes
+        ):
+            raise ValueError("Selected source files exceed the total upload size limit")
 
         if source_uploads:
             batch = create_ingestion_batch(
@@ -1029,22 +1010,20 @@ def update_mapping_column_from_editor(
     if lookup_source_table and lookup_source_table not in tables_by_id:
         raise ValueError("Selected lookup table is not in the catalog")
 
-    with get_session() as session:
-        spec = require_editable(session, spec_id)
-        column = session.get(MappingColumn, column_id)
-        if spec is None or column is None or column.mapping_spec_id != spec.id:
-            raise ValueError("Mapping column not found")
-        column.source_columns_json = source_columns
-        column.transformation_type = transformation_type
-        column.transformation_logic = transformation_logic
-        column.polars_expression = polars_expression or None
-        column.lookup_source_table = lookup_source_table or None
-        column.lookup_key = lookup_key or None
-        column.lookup_value = lookup_value or None
-        if tests is not None:
-            column.tests = [test.strip() for test in tests.split(",") if test.strip()]
-        session.add(column)
-        session.commit()
+    values: dict[str, Any] = {
+        "source_columns": source_columns,
+        "transformation_type": transformation_type,
+        "transformation_logic": transformation_logic,
+        "polars_expression": polars_expression or None,
+        "lookup_source_table": lookup_source_table or None,
+        "lookup_key": lookup_key or None,
+        "lookup_value": lookup_value or None,
+    }
+    if tests is not None:
+        values["tests"] = [test.strip() for test in tests.split(",") if test.strip()]
+    update_mapping_column(
+        spec_id, column_id, MappingColumnUpdate.model_validate(values)
+    )
 
 
 def create_mapping_revision(spec_id: uuid.UUID) -> dict[str, Any]:

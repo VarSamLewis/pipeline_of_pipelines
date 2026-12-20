@@ -19,16 +19,18 @@ from auth_service import (
     provision_synthetic_local_user,
 )
 from config import get_settings
-from db_ops import get_engine, upgrade_database
+from database import get_engine
+from db_ops import upgrade_database
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from request_audit import REQUEST_AUDIT_LOGGER, request_id_for
 from routers.api import app as api_router
+from routers.auth import router as auth_router
+from routers.web import router as ui_router
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
-from ui import router as ui_router
 
 
 @asynccontextmanager
@@ -111,6 +113,7 @@ def create_app() -> FastAPI:
         name="static",
     )
     application.include_router(ui_router)
+    application.include_router(auth_router)
     application.include_router(api_router)
     return application
 

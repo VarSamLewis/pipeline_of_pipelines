@@ -17,16 +17,15 @@ from urllib.parse import urlencode
 import httpx
 from byok import _fernet
 from config import get_settings
-from db_ops import create_raw_file, get_session
+from db_ops import get_session
 from dependencies import get_object_store
-from file_ops import compute_sha256, detect_file_type, store_raw_upload
+from file_ops import detect_file_type
 from models import (
     Client,
     GoogleConnection,
     GoogleConnectionStatus,
     GoogleDriveImport,
     GoogleImportStatus,
-    Organization,
     OrganizationMembership,
 )
 from openpyxl import Workbook
@@ -331,34 +330,23 @@ def import_drive_file(
                 raise GoogleDriveError(
                     "Selected Drive file is not a supported spreadsheet"
                 )
-            organization = session.get(Organization, client.organization_id)
-            if organization is None:
-                raise GoogleDriveError("Client organization not found")
             batch = create_ingestion_batch(
                 session,
                 client.id,
                 "Google Drive import",
                 {"source": "google_drive", "drive_file_id": drive_file_id},
             )
-            storage_key = store_raw_upload(
-                get_object_store(),
-                organization.name,
-                str(organization.id),
-                client.name,
-                str(client.id),
-                filename,
-                contents,
-            )
-            raw_file = create_raw_file(
+            from services.ingestion import store_upload
+
+            raw_file = store_upload(
                 session,
-                client.id,
+                client,
                 batch.id,
-                filename,
-                storage_key,
-                compute_sha256(contents),
-                len(contents),
-                "text/csv" if file_type == "csv" else XLSX_MIME,
-                {
+                get_object_store(),
+                filename=filename,
+                contents=contents,
+                content_type="text/csv" if file_type == "csv" else XLSX_MIME,
+                metadata={
                     "source": "google_drive",
                     "drive_file_id": drive_file_id,
                     "drive_modified_time": metadata.get("modifiedTime"),

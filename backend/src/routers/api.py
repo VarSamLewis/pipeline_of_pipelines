@@ -45,12 +45,6 @@ from adaptive_pipeline import (
 )
 from auth_service import (
     AUTH_BYPASS_LOCAL,
-    CLERK_JWT_TEMPLATE,
-    CLERK_PUBLISHABLE_KEY,
-    CLERK_SIGN_IN_URL,
-    authenticate_clerk_session,
-    clear_session,
-    create_session,
     require_admin,
     require_auth,
     require_client_membership,
@@ -60,7 +54,6 @@ from db_ops import (
     approve_business_rule,
     create_business_rule,
     create_mapping_spec,
-    create_raw_file,
     get_mapping_spec,
     get_raw_file_by_id,
     get_session,
@@ -79,21 +72,13 @@ from fastapi import (
     Header,
     HTTPException,
     Query,
-    Request,
     UploadFile,
 )
 from fastapi.responses import (
-    HTMLResponse,
     PlainTextResponse,
-    RedirectResponse,
     Response,
 )
-from fastapi.templating import Jinja2Templates
-from file_ops import (
-    compute_sha256,
-    detect_file_type,
-    store_raw_upload,
-)
+from file_ops import detect_file_type
 from models import TargetSchema
 from pipeline_diagnostics import PipelineExecutionError
 from pydantic import ValidationError
@@ -103,9 +88,9 @@ from repositories.clients import (
     get_client_by_id,
     get_ingestion_batch,
 )
-from repositories.mappings import require_editable
+from services.ingestion import UploadTooLargeError, upload_file
+from services.mappings import MappingColumnUpdate, update_mapping_column
 from sqlalchemy import desc
-from starlette.datastructures import URL
 from workflow import (
     approve_mapping,
     approve_result,
@@ -122,7 +107,6 @@ from workflow import (
 )
 
 app = APIRouter()
-templates = Jinja2Templates(directory=str(get_settings().templates_dir))
 
 
 @app.get("/health")
@@ -209,109 +193,6 @@ def require_output_folder_access(
 ) -> None:
     """Authorize an output folder through its mapping-spec identifier."""
     require_mapping_spec_access(folder_id, user)
-
-
-@app.get("/login")
-def login_page(request: Request) -> RedirectResponse:
-    """Redirect to the upload page or Clerk sign-in."""
-    if AUTH_BYPASS_LOCAL:
-        return RedirectResponse(url="/upload")
-    return RedirectResponse(url="/auth/login")
-
-
-# ---------------------------------------------------------------------------
-# Root redirect
-# ---------------------------------------------------------------------------
-
-
-@app.get("/")
-def root(request: Request) -> Response:
-    """Render a static, single-document landing page with workflow entry points."""
-    return templates.TemplateResponse(
-        request,
-        "home.html",
-        {"request": request},
-    )
-
-
-# ---------------------------------------------------------------------------
-# Clerk authentication routes
-# ---------------------------------------------------------------------------
-
-
-@app.get("/auth/login")
-def login(request: Request) -> RedirectResponse:
-    """Redirect the browser to Clerk's hosted sign-in page."""
-    if AUTH_BYPASS_LOCAL:
-        return RedirectResponse(url="/upload")
-    if not CLERK_SIGN_IN_URL:
-        raise HTTPException(500, "CLERK_SIGN_IN_URL is not configured")
-    callback_url = str(request.url_for("auth_callback").replace(scheme="https"))
-    return RedirectResponse(
-        url=str(URL(CLERK_SIGN_IN_URL).include_query_params(redirect_url=callback_url))
-    )
-
-
-@app.get("/auth/callback")
-def auth_callback() -> Response:
-    """Exchange the Clerk browser session for a verified local session."""
-    if AUTH_BYPASS_LOCAL:
-        return RedirectResponse(url="/upload")
-    if not CLERK_PUBLISHABLE_KEY:
-        raise HTTPException(500, "CLERK_PUBLISHABLE_KEY is not configured")
-    jwt_template = json.dumps(CLERK_JWT_TEMPLATE)
-    publishable_key = json.dumps(CLERK_PUBLISHABLE_KEY)
-    return HTMLResponse(
-        f"""<!doctype html><title>Signing in</title><p>Signing you in...</p>
-<script>
-async function startClerkSession() {{
-  try {{
-    await Clerk.load();
-    const token = await Clerk.session?.getToken({{template: {jwt_template}}});
-    if (!token) throw new Error("No active Clerk session");
-    const response = await fetch("/auth/session", {{
-      method: "POST", credentials: "same-origin",
-      headers: {{"Authorization": "Bearer " + token}}
-    }});
-    if (!response.ok) throw new Error("Sign-in was not authorized");
-    window.location.replace("/upload");
-  }} catch (error) {{ document.body.textContent = error.message || "Sign-in failed"; }}
-}}
-</script>
-<script async crossorigin="anonymous" onload="startClerkSession()"
- src="https://cdn.jsdelivr.net/npm/@clerk/clerk-js@5/dist/clerk.browser.js"
- data-clerk-publishable-key={publishable_key}></script>"""
-    )
-
-
-@app.post("/auth/session")
-def create_authenticated_session(request: Request) -> dict[str, str]:
-    """Verify a Clerk bearer token and establish the local session."""
-    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
-    if scheme.lower() != "bearer" or not token:
-        raise HTTPException(401, "Bearer Clerk session token required")
-    user = authenticate_clerk_session(token)
-    create_session(request, user.id)
-    return {"status": "ok"}
-
-
-@app.post("/auth/logout")
-def logout(request: Request) -> RedirectResponse:
-    """Clear the session and return to the login page."""
-    clear_session(request)
-    response = RedirectResponse(url="/login", status_code=303)
-    return response
-
-
-@app.get("/auth/me")
-def me(user: Any = Depends(require_auth)) -> dict[str, Any]:
-    """Return the currently authenticated user."""
-    return {
-        "id": str(user.id),
-        "email": user.email,
-        "name": user.name,
-        "platform_role": user.platform_role.value,
-    }
 
 
 @app.get("/admin/users")
@@ -819,71 +700,24 @@ def upload_raw_file(
     user: Any = Depends(require_auth),
 ) -> dict[str, Any]:
     """Upload a raw file into immutable object storage and register metadata."""
-    with get_session() as session:
-        client = get_client_by_id(session, client_id)
-        if client is None:
-            raise HTTPException(status_code=404, detail="Client not found")
-        batch = get_ingestion_batch(session, batch_id)
-        if batch is None or batch.client_id != client.id:
-            raise HTTPException(status_code=404, detail="Batch not found")
-
-        settings = get_settings()
-        existing_files = list_raw_files_by_batch(session, batch.id)
-        if len(existing_files) >= settings.max_source_files:
-            raise HTTPException(422, "Batch has reached the maximum source file count")
-        max_upload_size = settings.max_upload_size_bytes
-        contents = file.file.read(max_upload_size + 1)
-        if len(contents) > max_upload_size:
-            raise HTTPException(413, "Uploaded file exceeds the size limit")
-        if (
-            sum(raw_file.size_bytes for raw_file in existing_files) + len(contents)
-            > settings.max_total_upload_size_bytes
-        ):
-            raise HTTPException(413, "Upload exceeds the batch total size limit")
-        sha256 = compute_sha256(contents)
-        mime_type = file.content_type or "application/octet-stream"
-        file_type = detect_file_type(file.filename or "unknown", contents)
-        if file_type == "csv":
-            mime_type = "text/csv"
-        elif file_type == "xlsx":
-            mime_type = (
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            )
-
-        from models import Organization
-
-        organization = session.get(Organization, client.organization_id)
-        if organization is None:
-            raise HTTPException(404, "Client organization not found")
-        object_store = get_object_store()
-        storage_key = store_raw_upload(
-            object_store,
-            organization.name,
-            str(organization.id),
-            client.name,
-            str(client.id),
-            file.filename or "unknown",
-            contents,
+    try:
+        parsed_metadata = json.loads(metadata)
+        if not isinstance(parsed_metadata, dict):
+            raise ValueError("Metadata must be a JSON object")
+        return upload_file(
+            client_id,
+            batch_id,
+            file.file,
+            filename=file.filename or "unknown",
+            content_type=file.content_type,
+            metadata=parsed_metadata,
+            user=user,
         )
-
-        raw_file = create_raw_file(
-            session=session,
-            client_id=client.id,
-            ingestion_batch_id=batch.id,
-            original_filename=file.filename or "unknown",
-            storage_key=storage_key,
-            sha256=sha256,
-            size_bytes=len(contents),
-            mime_type=mime_type,
-            metadata=json.loads(metadata),
-        )
-        return {
-            "id": str(raw_file.id),
-            "original_filename": raw_file.original_filename,
-            "sha256": raw_file.sha256,
-            "status": raw_file.status.value,
-            "uploaded_at": raw_file.uploaded_at.isoformat(),
-        }
+    except UploadTooLargeError as exc:
+        raise HTTPException(413, str(exc)) from exc
+    except ValueError as exc:
+        status = 404 if str(exc) in {"Client not found", "Batch not found"} else 422
+        raise HTTPException(status, str(exc)) from exc
 
 
 @app.get("/raw-files/{raw_file_id}", dependencies=[Depends(require_raw_file_access)])
@@ -1504,40 +1338,15 @@ def reject_mapping_spec_endpoint(
 def update_mapping_column_endpoint(
     spec_id: uuid.UUID,
     column_id: uuid.UUID,
-    payload: dict[str, Any],
+    payload: MappingColumnUpdate,
     user: Any = Depends(require_auth),
 ) -> dict[str, Any]:
     """Update a single mapping column (reviewer+)."""
-    from models import MappingColumn
-
-    with get_session() as session:
-        try:
-            require_editable(session, spec_id)
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
-        column = session.get(MappingColumn, column_id)
-        if column is None or column.mapping_spec_id != spec_id:
-            raise HTTPException(status_code=404, detail="Mapping column not found")
-
-        if "transformation_logic" in payload:
-            column.transformation_logic = payload["transformation_logic"]
-        if "polars_expression" in payload:
-            column.polars_expression = payload["polars_expression"]
-        if "source_columns" in payload:
-            column.source_columns_json = payload["source_columns"]
-        if "tests" in payload:
-            column.tests = payload["tests"]
-        session.add(column)
-        session.commit()
-        session.refresh(column)
-        return {
-            "id": str(column.id),
-            "target_table": column.target_table,
-            "target_column": column.target_column,
-            "transformation_logic": column.transformation_logic,
-            "polars_expression": column.polars_expression,
-            "tests": column.tests,
-        }
+    try:
+        return update_mapping_column(spec_id, column_id, payload)
+    except ValueError as exc:
+        status = 409 if "immutable" in str(exc) else 422
+        raise HTTPException(status, str(exc)) from exc
 
 
 @app.post(
