@@ -19,31 +19,30 @@ can feed multiple mappings and target datasets.
    requested target schema into a versioned source-to-target mapping.
 3. **Review and approve.** Let a person inspect and edit the mapping before
    approving it for execution.
-4. **Generate and run the pipeline.** The LLM writes a complete Python/Polars
-   script implementing the approved mapping. The current implementation executes
-   it in a separate worker, not in the application process.
-5. **Report errors and retry.** Capture execution diagnostics and validation
-   failures, feed them back to the model, and attempt repairs within a bounded
-   loop of at most three candidate previews per mapping version.
-6. **Publish and retain the result.** Publish the first validated candidate;
-   retain mappings, generated code, source snapshots, outputs, hashes, diagnostics,
-   and execution history. Results can then be approved or rejected separately.
+4. **Generate and run the pipeline.** OpenCode writes, executes and tests a complete
+   Python/Polars script in the existing isolated worker, not the application process.
+5. **Repair inside the harness.** OpenCode manages tools, model calls and repairs
+   within a bounded run. The application does not wrap it in another repair loop.
+6. **Retain and review the result.** Retain mappings, generated code, source
+   snapshots, outputs, hashes, diagnostics and execution history. A person inspects
+   the outputs and agent report, then accepts or rejects the result. There is no
+   separate verification service or automatic correctness approval.
 
 ## What the project provides
 
 - Heterogeneous file ingestion and evidence-backed mapping proposals.
 - Human-reviewed, versioned mapping specifications.
 - Dynamic code generation, execution, error reporting, and repair attempts.
-- Output schema and data-quality validation before publication.
+- Human result verification informed by generated outputs, code and agent reports.
 - Retained files and artifacts for review and reproducibility.
 - Column-level lineage linking outputs to sources, evidence, mappings, and runs.
 - A browser interface, JSON API, and development CLI.
 - Downloadable Python pipelines, mapping JSON, and CSV outputs per target table.
 
-The application owns the workflow, approval gates, validation, and audit trail.
+The application owns the workflow, human approval gates, and audit trail.
 The model proposes mappings and writes the transformation scripts; there is no
-fixed transformation-plan compiler. Passing validation is not a substitute for
-reviewing whether a mapping expresses the intended business meaning.
+fixed transformation-plan compiler. Agent test success is not human approval of
+the output or its business meaning.
 
 ## Current implementation
 
@@ -56,6 +55,7 @@ transformations.
 
 - [Setup, configuration, running, API examples, CLI usage, and testing](docs/running.md)
 - [Architecture and execution boundaries](docs/architecture.md)
+- [OpenCode worker and human result review](docs/agent-runner.md)
 - [CLI design](docs/cli.md)
 - [Production runbook](docs/production_runbook.md)
 - [Development test checklist](docs/development_test_checklist.md)

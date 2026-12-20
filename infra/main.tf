@@ -64,7 +64,7 @@ resource "google_cloud_run_v2_service" "candidate_worker" {
 
   template {
     service_account                  = google_service_account.candidate_worker.email
-    timeout                          = "50s"
+    timeout                          = "420s"
     max_instance_request_concurrency = 1
 
     scaling {
@@ -82,18 +82,19 @@ resource "google_cloud_run_v2_service" "candidate_worker" {
     }
 
     containers {
-      image   = var.container_image
-      command = ["python", "-m", "uvicorn"]
-      args    = ["sandbox_worker:app", "--host", "0.0.0.0", "--port", "8000"]
+      image = var.container_image
+      # Bound container lifetime as well as the individual OpenCode subprocess.
+      command = ["timeout"]
+      args    = ["--signal=TERM", "--kill-after=10s", "480s", "python", "-m", "uvicorn", "agent_worker:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
 
       ports {
         container_port = 8000
       }
       resources {
-        limits = { cpu = "1", memory = "1Gi" }
+        limits = { cpu = "2", memory = "4Gi" }
       }
       env {
-        name  = "SANDBOX_WORKER"
+        name  = "AGENT_WORKER"
         value = "true"
       }
     }
@@ -579,6 +580,18 @@ resource "google_cloud_run_v2_service" "app" {
         value = var.pipeline_model
       }
       env {
+        name  = "PIPELINE_GENERATOR"
+        value = "opencode"
+      }
+      env {
+        name  = "AGENT_TIMEOUT_SECONDS"
+        value = "240"
+      }
+      env {
+        name  = "AGENT_PROVIDER_RUNTIME"
+        value = var.agent_provider_runtime
+      }
+      env {
         name  = "PIPELINE_REPAIR_MODEL"
         value = var.pipeline_repair_model
       }
@@ -592,7 +605,7 @@ resource "google_cloud_run_v2_service" "app" {
       }
       env {
         name = "CANDIDATE_WORKER_URL"
-        # Script-only execution requires this URL. Leaving it empty disables
+        # The existing OpenCode worker uses this URL. Leaving it empty disables
         # pipeline execution; the deployment smoke check rejects that state.
         value = var.candidate_worker_enabled ? google_cloud_run_v2_service.candidate_worker.uri : ""
       }

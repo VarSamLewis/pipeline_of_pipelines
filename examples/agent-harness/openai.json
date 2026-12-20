@@ -1,0 +1,21 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "openai/gpt-6.1-sol",
+  "providers": {
+    "openai": {
+      "env": ["OPENAI_API_KEY"],
+      "package": "@opencode/ai/providers/openai",
+      "settings": {
+        "baseURL": "{env:OPENAI_BASE_URL}",
+        "apiKey": "{env:OPENAI_API_KEY}"
+      },
+      "models": {
+        "gpt-6.1-sol": {
+          "modelID": "gpt-6.1-sol",
+          "name": "GPT-6.1 Sol",
+          "capabilities": { "tools": true }
+        }
+      }
+    }
+  }
+}

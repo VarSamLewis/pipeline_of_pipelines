@@ -21,6 +21,9 @@ os.environ.setdefault(
     ),
 )
 os.environ.setdefault("AUTH_BYPASS_LOCAL", "true")
+# Existing compatibility tests exercise the legacy transport explicitly; the
+# OpenCode tests override settings and assert the production path has no verifier.
+os.environ.setdefault("PIPELINE_GENERATOR", "legacy")
 os.environ.setdefault("BYOK_ENCRYPTION_KEY", Fernet.generate_key().decode())
 
 from db_ops import get_engine, get_session, upgrade_database  # noqa: E402

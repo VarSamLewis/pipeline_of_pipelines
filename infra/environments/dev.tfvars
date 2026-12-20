@@ -36,10 +36,13 @@ max_instances = 3
 # Script-only execution requires the isolated worker; never fall back to the API.
 candidate_worker_enabled = true
 
-# Keep mapping proposals inexpensive; use the full model for code and repairs.
+# Keep mapping proposals inexpensive; use OpenCode for code generation and repairs.
 mapping_model         = "gpt-4o-mini"
-pipeline_model        = "gpt-6.2-sol"
-pipeline_repair_model = "gpt-6.2-sol"
+pipeline_model        = "gpt-6.1-sol"
+pipeline_repair_model = ""
+
+# Native OpenAI runtime; use "openai-compatible" for a Chat-Completions-only gateway.
+agent_provider_runtime = "openai"
 
 # Pause the dev database outside working hours (00:00-07:00 UTC). Stopping
 # preserves all data, backups, and settings; only compute billing pauses.

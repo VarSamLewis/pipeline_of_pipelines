@@ -80,17 +80,42 @@ default to `gpt-6.2-sol`, while mapping proposals remain on `gpt-4o-mini` and em
 remain on `text-embedding-3-small`. Development pins the code-stage choices
 explicitly in `environments/dev.tfvars`.
 
-Model IDs must be supported by the organization-configured OpenAI-compatible
-provider and the chat-completions request with JSON response format. GPT-5/6
-requests use medium reasoning effort without temperature; other model IDs retain
-the existing temperature parameter. `pipeline_model_timeout_seconds` defaults to
-90 and accepts integers from 1–120. The API request timeout is 600 seconds and
-candidate leases last 900 seconds, leaving room for reasoning, retries and worker
-calls. Worker execution limits remain unchanged.
+Model IDs must be supported by the organization-configured provider. OpenCode
+explicitly registers the selected pipeline model using `agent_provider_runtime`
+(`openai` or `openai-compatible`). Mapping proposals retain their existing provider
+calls. The worker's OpenCode run has a 240-second budget; the Cloud Run request
+timeout is 420 seconds and its process is wrapped in a 480-second lifetime limit.
+The API timeout remains 600 seconds and candidate leases 900 seconds.
 Review model pricing/access before rollout. No live provider access is verified
 by Terraform, and no embedding re-index is performed automatically.
 
-## Candidate worker network permissions
+## Existing OpenCode worker
+
+Terraform updates the existing candidate worker in place to run `agent_worker:app`
+from the shared application image. It does not create a verification service.
+OpenCode executes and tests its pipeline; a person verifies the resulting outputs
+through the existing accept/reject flow. The API does not rerun the script or
+apply automatic schema/data-quality approval gates.
+
+The worker needs provider connectivity. Existing firewall rules and private VPC
+attachment are unchanged by this integration. It still has no project IAM roles,
+application secrets or Cloud SQL mount, and permits authenticated invocation only
+by the application service account. Concurrency remains one and the container
+exits after each request. CPU/memory limits become 2 CPUs and 4 GiB. The outer
+`timeout` begins at container startup, including any idle time; an expired instance
+may require a fresh attempt.
+
+`candidate_worker_enabled` continues to control the application's existing
+`CANDIDATE_WORKER_URL`; `PIPELINE_GENERATOR=opencode` selects the harness. There is
+no additional agent-worker URL. Review the Terraform plan and test with synthetic
+inputs before updating the deployed image/configuration. These code changes do
+not apply Terraform or deploy anything themselves.
+
+### Existing network configuration reference
+
+The notes below describe the repository's existing network configuration, retained
+without changes. They do not establish live provider reachability; verify that
+against the deployed worker. Do not provision a separate verification service.
 
 The candidate worker runs model-authored transformation code in a
 separate Cloud Run service. It uses Direct VPC egress and a targeted firewall

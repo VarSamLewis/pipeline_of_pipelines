@@ -835,6 +835,337 @@ def test_worker_unavailable_does_not_consume_the_budget(
     assert len(_execution_runs(spec_id)) == 0
 
 
+@pytest.fixture
+def agent_transport(monkeypatch: pytest.MonkeyPatch) -> dict:
+    """Emulate the harness executing code, never a separate verification call."""
+    import adaptive_pipeline
+    from agent_runner import AgentResult
+    from config import get_settings
+    from sandbox_worker import CandidateRequest, _execute
+
+    settings = replace(
+        get_settings(),
+        pipeline_generator="opencode",
+        candidate_worker_url="http://127.0.0.1:8001",
+    )
+    monkeypatch.setattr(adaptive_pipeline, "get_settings", lambda: settings)
+    monkeypatch.setenv("SANDBOX_WORKER", "true")
+    state = {"requests": [], "script": _SCRIPT, "preflights": 0}
+
+    class FakeRunner:
+        def preflight(self, provider: object) -> None:
+            state["preflights"] += 1
+            if state.get("preflight_error"):
+                raise state["preflight_error"]
+
+        def run(self, request: object) -> AgentResult:
+            state["requests"].append(request)
+            if state.get("run_error"):
+                raise state["run_error"]
+            script = state["script"]
+            executed = _execute(
+                CandidateRequest(
+                    script=script,
+                    mapping=request.mapping,
+                    sources=request.sources,
+                )
+            )
+            assert executed.passed, executed.error
+            return AgentResult(
+                attempt_id=request.attempt_id,
+                status="completed",
+                script=script,
+                outputs=executed.outputs,
+                diagnostics={
+                    "report.md": state.get(
+                        "report", "Agent assertions are not acceptance"
+                    )
+                },
+                metadata={"session_id": "fixture-session", "model_steps": 4},
+            )
+
+    monkeypatch.setattr(
+        adaptive_pipeline, "AgentRunner", lambda *args, **kwargs: FakeRunner()
+    )
+
+    def no_verifier(*args: object, **kwargs: object) -> None:
+        pytest.fail("OpenCode outputs must go to human review, not a verifier")
+
+    monkeypatch.setattr(adaptive_pipeline, "_request_preview", no_verifier)
+
+    def no_legacy(*args: object, **kwargs: object) -> None:
+        pytest.fail("OpenCode must not invoke the legacy outer repair loop")
+
+    monkeypatch.setattr(adaptive_pipeline, "call_mapping_llm", no_legacy)
+    return state
+
+
+def test_agent_one_run_retains_outputs_for_human_review(
+    client: TestClient,
+    registered_client: dict,
+    client_with_schema: dict,
+    ingested_batch: dict,
+    mock_openai: None,
+    agent_transport: dict,
+) -> None:
+    spec_id = _approved_spec(
+        client, registered_client, client_with_schema, ingested_batch
+    )
+    response = client.post(f"/mapping-specs/{spec_id}/execute")
+    assert response.status_code == 200, response.text
+    assert response.json()["review_status"] == "pending"
+    assert len(agent_transport["requests"]) == 1
+    request = agent_transport["requests"][0]
+    assert (
+        request.mapping["runtime_source_manifest"][0]["runtime_filename"]
+        in request.sources
+    )
+    assert request.provider.api_key.get_secret_value() == "test-byok-key"
+    candidates = client.get(f"/mapping-specs/{spec_id}/candidates").json()
+    assert len(candidates) == 1
+    assert candidates[0]["status"] == "approved"
+    assert candidates[0]["result"]["generator"] == "opencode"
+    assert candidates[0]["result"]["validation"] == []
+    assert candidates[0]["result"]["review_required"] is True
+    assert candidates[0]["result"]["agent"]["session_id"] == "fixture-session"
+    review = client.get(f"/results/{response.json()['execution_run_id']}")
+    assert review.status_code == 200
+    assert "Agent assertions are not acceptance" in review.text
+    assert "Alice" in client.get(f"/output-folders/{spec_id}/results.csv").text
+    from dependencies import get_artifact_store
+
+    assert get_artifact_store().read_artifact(
+        uuid.UUID(candidates[0]["id"]), "report.md"
+    )
+    accepted = client.post(
+        f"/execution-runs/{response.json()['execution_run_id']}/approve"
+    )
+    assert accepted.status_code == 200
+    assert accepted.json()["review_status"] == "approved"
+    assert accepted.json()["reviewed_by_user_id"]
+    assert len(agent_transport["requests"]) == 1
+
+
+def test_agent_report_is_escaped_for_human_review(
+    client: TestClient,
+    registered_client: dict,
+    client_with_schema: dict,
+    ingested_batch: dict,
+    mock_openai: None,
+    agent_transport: dict,
+) -> None:
+    spec_id = _approved_spec(
+        client, registered_client, client_with_schema, ingested_batch
+    )
+    agent_transport["report"] = "<script>alert('untrusted report')</script>"
+    response = client.post(f"/mapping-specs/{spec_id}/execute")
+    assert response.status_code == 200
+    page = client.get(f"/results/{response.json()['execution_run_id']}")
+    assert "&lt;script&gt;" in page.text
+    assert "<script>alert('untrusted report')</script>" not in page.text
+    assert response.json()["review_status"] == "pending"
+
+
+def test_agent_failed_preflight_consumes_no_attempt(
+    client: TestClient,
+    registered_client: dict,
+    client_with_schema: dict,
+    ingested_batch: dict,
+    mock_openai: None,
+    agent_transport: dict,
+) -> None:
+    from pipeline_diagnostics import PipelineExecutionError
+
+    spec_id = _approved_spec(
+        client, registered_client, client_with_schema, ingested_batch
+    )
+    agent_transport["preflight_error"] = PipelineExecutionError(
+        "Provider setup failed", 503
+    )
+    response = client.post(f"/mapping-specs/{spec_id}/candidates")
+    assert response.status_code == 503
+    assert client.get(f"/mapping-specs/{spec_id}/candidates").json() == []
+    assert agent_transport["requests"] == []
+
+
+def test_agent_invalid_model_configuration_does_not_echo_input(
+    client: TestClient,
+    registered_client: dict,
+    client_with_schema: dict,
+    ingested_batch: dict,
+    mock_openai: None,
+    agent_transport: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import adaptive_pipeline
+
+    spec_id = _approved_spec(
+        client, registered_client, client_with_schema, ingested_batch
+    )
+    misplaced = "private-credential-" * 20
+    settings = replace(adaptive_pipeline.get_settings(), pipeline_model=misplaced)
+    monkeypatch.setattr(adaptive_pipeline, "get_settings", lambda: settings)
+    response = client.post(f"/mapping-specs/{spec_id}/candidates")
+    assert response.status_code == 503
+    assert "private-credential" not in response.text
+    assert agent_transport["requests"] == []
+    assert agent_transport["preflights"] == 0
+    assert client.get(f"/mapping-specs/{spec_id}/candidates").json() == []
+
+
+def test_agent_dispatch_disconnect_blocks_overlapping_attempt(
+    client: TestClient,
+    registered_client: dict,
+    client_with_schema: dict,
+    ingested_batch: dict,
+    mock_openai: None,
+    agent_transport: dict,
+) -> None:
+    from agent_runner import AgentDispatchUncertainError
+
+    spec_id = _approved_spec(
+        client, registered_client, client_with_schema, ingested_batch
+    )
+    agent_transport["run_error"] = AgentDispatchUncertainError(
+        "Runner status unknown", 503
+    )
+    assert client.post(f"/mapping-specs/{spec_id}/candidates").status_code == 503
+    candidates = client.get(f"/mapping-specs/{spec_id}/candidates").json()
+    assert candidates[0]["status"] == "running"
+    retry = client.post(f"/mapping-specs/{spec_id}/candidates")
+    assert retry.status_code == 422
+    assert "already running" in retry.text
+    assert len(agent_transport["requests"]) == 1
+
+
+def test_agent_outputs_are_not_automatically_verified(
+    client: TestClient,
+    registered_client: dict,
+    client_with_schema: dict,
+    ingested_batch: dict,
+    mock_openai: None,
+    agent_transport: dict,
+) -> None:
+    spec_id = _approved_spec(
+        client, registered_client, client_with_schema, ingested_batch
+    )
+    agent_transport["script"] = _SCRIPT.replace(
+        "frame.select(",
+        "frame = frame.with_columns(pl.lit(None).cast(pl.Int64).alias('record_id'))\n"
+        "frame.select(",
+    )
+    response = client.post(f"/mapping-specs/{spec_id}/candidates")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "ready"
+    assert response.json()["attempt"] == 1
+    assert len(agent_transport["requests"]) == 1
+    candidates = client.get(f"/mapping-specs/{spec_id}/candidates").json()
+    assert candidates[0]["result"]["validation"] == []
+    assert candidates[0]["result"]["review_required"] is True
+    execution = client.post(f"/mapping-specs/{spec_id}/execute")
+    assert execution.status_code == 200
+    assert execution.json()["review_status"] == "pending"
+    rejected = client.post(
+        f"/execution-runs/{execution.json()['execution_run_id']}/reject",
+        json={"reason": "Human reviewer found missing required values"},
+    )
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["review_status"] == "rejected"
+    assert len(agent_transport["requests"]) == 1
+
+
+def test_agent_failures_have_no_outer_repair_loop(
+    client: TestClient,
+    registered_client: dict,
+    client_with_schema: dict,
+    ingested_batch: dict,
+    mock_openai: None,
+    agent_transport: dict,
+) -> None:
+    spec_id = _approved_spec(
+        client, registered_client, client_with_schema, ingested_batch
+    )
+    agent_transport["run_error"] = RuntimeError("Harness did not complete")
+    first = client.post(f"/mapping-specs/{spec_id}/candidates")
+    assert first.json()["attempt"] == 1
+    assert len(agent_transport["requests"]) == 1
+    for attempt in (2, 3):
+        retried = client.post(f"/mapping-specs/{spec_id}/candidates")
+        assert retried.json()["attempt"] == attempt
+        assert retried.json()["status"] == "failed"
+    assert client.post(f"/mapping-specs/{spec_id}/candidates").status_code == 422
+    assert len(agent_transport["requests"]) == 3
+    assert len({request.attempt_id for request in agent_transport["requests"]}) == 3
+    assert _execution_runs(spec_id) == []
+
+
+@pytest.mark.parametrize("invalid", ["dtype", "allowed_values", "column_order"])
+def test_agent_schema_correctness_is_for_human_review(
+    client: TestClient,
+    registered_client: dict,
+    client_with_schema: dict,
+    ingested_batch: dict,
+    mock_openai: None,
+    agent_transport: dict,
+    invalid: str,
+) -> None:
+    from copy import deepcopy
+
+    schema = deepcopy(client_with_schema)
+    schema["schema"]["tables"][0]["columns"][1]["allowed_values"] = ["Alice", "Bob"]
+    spec_id = _approved_spec(client, registered_client, schema, ingested_batch)
+    if invalid == "column_order":
+        script = _SCRIPT.replace(
+            "frame.select('record_id', 'full_name', 'score')",
+            "frame.select('score', 'record_id', 'full_name')",
+        )
+    else:
+        column = "record_id" if invalid == "dtype" else "full_name"
+        script = _SCRIPT.replace(
+            "frame.select(",
+            f"frame = frame.with_columns(pl.lit('unexpected').alias('{column}'))\n"
+            "frame.select(",
+        )
+    agent_transport["script"] = script
+    response = client.post(f"/mapping-specs/{spec_id}/candidates")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "ready"
+    candidates = client.get(f"/mapping-specs/{spec_id}/candidates").json()
+    assert candidates[0]["result"]["review_required"] is True
+    assert candidates[0]["result"]["validation"] == []
+    assert len(agent_transport["requests"]) == 1
+    assert _execution_runs(spec_id) == []
+
+
+def test_agent_uses_existing_worker_endpoint_only(
+    client: TestClient,
+    registered_client: dict,
+    client_with_schema: dict,
+    ingested_batch: dict,
+    mock_openai: None,
+    agent_transport: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import adaptive_pipeline
+
+    spec_id = _approved_spec(
+        client, registered_client, client_with_schema, ingested_batch
+    )
+    factory = adaptive_pipeline.AgentRunner
+    urls = []
+
+    def runner(url: str, **kwargs: object) -> object:
+        urls.append(url)
+        return factory(url, **kwargs)
+
+    monkeypatch.setattr(adaptive_pipeline, "AgentRunner", runner)
+    response = client.post(f"/mapping-specs/{spec_id}/candidates")
+    assert response.status_code == 200
+    assert response.json()["status"] == "ready"
+    assert urls == ["http://127.0.0.1:8001"]
+    assert _execution_runs(spec_id) == []
+
+
 def test_stale_running_preview_is_reclaimed_and_budgeted(
     client: TestClient,
     registered_client: dict,

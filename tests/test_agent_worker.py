@@ -1,0 +1,174 @@
+"""Exercise the real subprocess/collector boundary using a deterministic fake CLI."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import sys
+import threading
+import uuid
+from pathlib import Path
+
+import pytest
+from agent_runner import AgentProvider, AgentRequest
+from agent_worker import _execute, _read_file, _run_opencode
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+
+
+@pytest.fixture
+def fake_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    binary = tmp_path / "opencode"
+    binary.write_text(
+        f"#!{sys.executable}\n"
+        + """
+import json
+import os
+import sys
+from pathlib import Path
+if '--version' in sys.argv:
+    print('opencode fake-test-version')
+    raise SystemExit(0)
+assert 'APPLICATION_SECRET' not in os.environ
+config = json.loads(Path('opencode.json').read_text())
+assert config['providers']['openai']['models']['test-model']['modelID'] == 'test-model'
+if Path('sources').exists():
+    Path('pipeline.py').write_text('print("pipeline")\\n')
+    Path('report.md').write_text('Diagnostics: ' + os.environ['OPENAI_API_KEY'])
+    Path('outputs/records.csv').write_text('record_id\\n1\\n')
+print(json.dumps({'type':'step_finish', 'sessionID':'test-session',
+    'part':{'reason':'tool-calls', 'tokens':{'input':10, 'output':5}}}))
+print(json.dumps({'type':'step_finish', 'sessionID':'test-session',
+    'part':{'reason':'stop', 'cost':0, 'tokens':{'input':20, 'output':7}}}))
+"""
+    )
+    binary.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setenv("APPLICATION_SECRET", "must-not-reach-agent")
+    return binary
+
+
+def _provider() -> AgentProvider:
+    return AgentProvider(
+        model="test-model",
+        base_url="https://api.openai.com/v1",
+        api_key=SecretStr("private-provider-key"),
+    )
+
+
+def _request() -> AgentRequest:
+    return AgentRequest(
+        attempt_id=uuid.uuid4(),
+        provider=_provider(),
+        mapping={"target_schema_json": {"tables": [{"name": "records"}]}},
+        sources={f"{uuid.uuid4()}_data.csv": base64.b64encode(b"id\n1\n").decode()},
+    )
+
+
+def test_worker_collects_real_files_and_observed_usage(fake_cli: Path) -> None:
+    request = _request()
+    result = _execute(request)
+    assert result.attempt_id == request.attempt_id
+    assert result.status == "completed"
+    assert result.script == 'print("pipeline")\n'
+    assert base64.b64decode(result.outputs["records.csv"]) == b"record_id\n1\n"
+    assert result.metadata["model_steps"] == 2
+    assert result.metadata["session_id"] == "test-session"
+    assert "cost" not in result.metadata["usage_records"][0]
+    assert "private-provider-key" not in result.model_dump_json()
+    assert "[REDACTED]" in result.diagnostics["report.md"]
+
+
+def test_collector_does_not_verify_output_against_schema(fake_cli: Path) -> None:
+    fake_cli.write_text(
+        fake_cli.read_text().replace("outputs/records.csv", "outputs/other_table.csv")
+    )
+    result = _execute(_request())
+    assert result.status == "completed"
+    assert "other_table.csv" in result.outputs
+
+
+@pytest.mark.parametrize("name", ["../escape.csv", "bare.csv", "a/../../escape.csv"])
+def test_invalid_snapshot_names_never_reach_cli(name: str) -> None:
+    request = _request()
+    request.sources = {name: base64.b64encode(b"data").decode()}
+    with pytest.raises(ValueError, match="Invalid source"):
+        _execute(request)
+
+
+def test_collector_rejects_symlinks_and_oversized_artifacts(tmp_path: Path) -> None:
+    original = tmp_path / "original"
+    original.write_bytes(b"oversized")
+    link = tmp_path / "link"
+    link.symlink_to(original)
+    with pytest.raises(OSError):
+        _read_file(link, 100)
+    with pytest.raises(ValueError, match="oversized"):
+        _read_file(original, 2)
+
+
+def test_agent_error_event_is_not_success_even_with_zero_exit(
+    fake_cli: Path, tmp_path: Path
+) -> None:
+    fake_cli.write_text(
+        f"#!{sys.executable}\nimport json\nimport sys\n"
+        "if '--version' in sys.argv: print('fake')\n"
+        "else: print(json.dumps({'type':'error',"
+        "'error':{'message':'model unavailable'}}))\n"
+    )
+    root = tmp_path / "run"
+    root.mkdir()
+    status, diagnostics, metadata = _run_opencode(root, _provider(), "test", 30)
+    assert status == "failed"
+    assert metadata["return_code"] == 0
+    assert "model unavailable" in diagnostics["events.jsonl"]
+
+
+def test_timeout_stops_cli_before_returning(fake_cli: Path, tmp_path: Path) -> None:
+    fake_cli.write_text(
+        f"#!{sys.executable}\nimport sys\nimport time\n"
+        "if '--version' in sys.argv: print('fake')\nelse: time.sleep(60)\n"
+    )
+    root = tmp_path / "run"
+    root.mkdir()
+    status, _, metadata = _run_opencode(root, _provider(), "test", 1)
+    assert status == "timed_out"
+    assert metadata["return_code"] < 0
+
+
+def test_one_shot_preflight_exits_and_refuses_reuse(
+    fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agent_worker
+
+    exited = []
+    monkeypatch.setenv("AGENT_WORKER", "true")
+    monkeypatch.setattr(agent_worker, "_busy", threading.Lock())
+    monkeypatch.setattr(agent_worker, "_exit_worker", lambda: exited.append(True))
+    payload = json.loads(_provider().model_dump_json())
+    payload["api_key"] = "private-provider-key"
+    with TestClient(agent_worker.app) as client:
+        result = client.post("/preflight", json=payload).json()
+        assert result["ready"] is True
+        assert result["metadata"]["model_steps"] == 2
+        assert exited == [True]
+        assert client.post("/preflight", json=payload).status_code == 409
+
+
+def test_worker_kills_remaining_child_processes(fake_cli: Path, tmp_path: Path) -> None:
+    fake_cli.write_text(
+        f"#!{sys.executable}\n"
+        "import subprocess, sys, time\nfrom pathlib import Path\n"
+        "if '--version' in sys.argv: print('fake'); raise SystemExit(0)\n"
+        "child = subprocess.Popen([sys.executable, '-c', "
+        "'import time; time.sleep(60)'])\n"
+        "Path('child.pid').write_text(str(child.pid))\ntime.sleep(60)\n"
+    )
+    root = tmp_path / "run"
+    root.mkdir()
+    status, _, _ = _run_opencode(root, _provider(), "test", 1)
+    assert status == "timed_out"
+    process = Path(f"/proc/{(root / 'child.pid').read_text()}/stat")
+    # A killed orphan may remain a zombie briefly until the system init reaps it.
+    assert not process.exists() or process.read_text().split()[2] == "Z"

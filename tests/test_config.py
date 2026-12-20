@@ -89,3 +89,34 @@ def test_production_accepts_https_candidate_worker(tmp_path) -> None:
         project_root=tmp_path,
     )
     assert settings.candidate_worker_url == "https://worker.example.run.app"
+
+
+def test_opencode_is_default_and_uses_the_existing_worker_url(tmp_path) -> None:
+    defaults = Settings.from_env({}, project_root=tmp_path)
+    assert defaults.pipeline_generator == "opencode"
+    settings = Settings.from_env(
+        {
+            "PIPELINE_GENERATOR": "opencode",
+            "CANDIDATE_WORKER_URL": "https://worker.example.run.app",
+            "AGENT_PROVIDER_RUNTIME": "openai-compatible",
+            "AGENT_TIMEOUT_SECONDS": "300",
+        },
+        project_root=tmp_path,
+    )
+    assert settings.pipeline_generator == "opencode"
+    assert settings.agent_provider_runtime == "openai-compatible"
+    assert settings.agent_timeout_seconds == 300
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"PIPELINE_GENERATOR": "other"},
+        {"AGENT_PROVIDER_RUNTIME": "other"},
+        {"AGENT_TIMEOUT_SECONDS": "0"},
+        {"AGENT_TIMEOUT_SECONDS": "301"},
+    ],
+)
+def test_invalid_agent_configuration_is_rejected(tmp_path, values) -> None:
+    with pytest.raises(ValueError):
+        Settings.from_env(values, project_root=tmp_path)

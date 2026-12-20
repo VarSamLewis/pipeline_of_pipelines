@@ -136,6 +136,20 @@ gcloud logging read \
   --project=<project-id> --freshness=1h --limit=20 --format=json
 ```
 
+### OpenCode worker (default)
+
+The existing worker runs OpenCode with provider access. `agent_execution` errors
+refer to the harness run; candidate artifacts retain its events, usage and report.
+The application does not rerun scripts or apply automatic business/schema checks.
+Completed artifacts are presented with result review `pending`; a person inspects
+the code, CSVs and agent report and accepts or rejects them. See
+[OpenCode worker and human review](agent-runner.md) for deployment settings.
+
+### Legacy backend diagnostics
+
+The remaining notes describe the explicitly selected legacy runtime, not the
+default OpenCode worker.
+
 Each attempt logs its candidate ID, attempt number, stage, error type, credential-redacted
 diagnostic, intended HTTP status and whether worker dispatch was reached. A
 `model_generation`, `script_validation` or `script_storage` failure happens

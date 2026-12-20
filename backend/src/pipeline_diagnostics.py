@@ -19,6 +19,7 @@ LOGGER.setLevel(logging.INFO)
 LOGGER.propagate = False
 
 _STAGES = {
+    "agent_execution": (502, "running the disposable OpenCode agent"),
     "model_generation": (502, "requesting Python code from the model provider"),
     "script_validation": (422, "checking the generated Python script"),
     "script_storage": (503, "saving the generated script to artifact storage"),
@@ -148,7 +149,10 @@ def failure_details(
     failure_type = str(getattr(exc, "failure_type", type(exc).__name__))
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,79}", failure_type):
         failure_type = "ProcessError"
-    if stage == "model_generation" and "timeout" in type(exc).__name__.lower():
+    if (
+        stage in {"model_generation", "agent_execution"}
+        and "timeout" in type(exc).__name__.lower()
+    ):
         status = 504
     if stage == "worker_execution":
         error = safe_error_text(str(exc), secret, limit=None)
@@ -219,7 +223,11 @@ def candidate_execution_error(candidate: Any) -> PipelineExecutionError:
             "generation attempts. "
         )
     message += f"Last failure occurred while {description}. "
-    if stage in {"model_generation", "script_validation", "script_storage"}:
+    if result.get("generator") != "opencode" and stage in {
+        "model_generation",
+        "script_validation",
+        "script_storage",
+    }:
         message += "This attempt failed before any script reached the worker. "
     if stage in {"script_storage", "artifact_storage"}:
         message += (
@@ -239,9 +247,16 @@ def candidate_execution_error(candidate: Any) -> PipelineExecutionError:
             "The returned files could not be read or did not pass output checks. "
         )
     diagnostic = str(result.get("diagnostic", "See retained candidate diagnostics"))
+    next_action = (
+        "Review the diagnostics before starting a fresh attempt "
+        "or revising the mapping."
+        if result.get("generator") == "opencode"
+        else "Review the attempt diagnostics before creating a new mapping "
+        "version to retry."
+    )
     message += (
         f"Diagnostic: {diagnostic}. "
         f"Reference: mapping {candidate.mapping_spec_id}, candidate {candidate.id}. "
-        "Review the attempt diagnostics before creating a new mapping version to retry."
+        f"{next_action}"
     )
     return PipelineExecutionError(message, int(result.get("http_status", 422)))
