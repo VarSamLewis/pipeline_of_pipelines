@@ -94,6 +94,48 @@ def test_plain_http_requires_explicit_local_bypass() -> None:
         AgentRunner("http://127.0.0.1:9000").preflight(_provider())
 
 
+def test_preflight_reports_worker_reason_with_credentials_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def post(url: str, **kwargs: object) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"ready": False, "error": "Model rejected test-private-credential"},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx, "post", post)
+    with pytest.raises(PipelineExecutionError, match="Model rejected") as error:
+        AgentRunner("http://127.0.0.1:9000", allow_local=True).preflight(_provider())
+    assert "test-private-credential" not in str(error.value)
+    assert "[REDACTED]" in str(error.value)
+
+
+@pytest.mark.parametrize("failure", ["http", "timeout", "invalid_response"])
+def test_preflight_distinguishes_transport_from_model_failure(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    def post(url: str, **kwargs: object) -> httpx.Response:
+        if failure == "timeout":
+            raise httpx.ReadTimeout("private credential in original exception")
+        return httpx.Response(
+            403 if failure == "http" else 200,
+            text="private response body",
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx, "post", post)
+    with pytest.raises(PipelineExecutionError) as error:
+        AgentRunner("http://127.0.0.1:9000", allow_local=True).preflight(_provider())
+    expected = {
+        "http": "worker HTTP 403",
+        "timeout": "worker request timed out",
+        "invalid_response": "invalid or unsuccessful preflight response",
+    }
+    assert expected[failure] in str(error.value)
+    assert "private" not in str(error.value)
+
+
 @pytest.mark.parametrize("wrong_identity", [False, True])
 def test_run_checks_attempt_identity(
     monkeypatch: pytest.MonkeyPatch, wrong_identity: bool
