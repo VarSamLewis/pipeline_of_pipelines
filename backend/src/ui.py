@@ -955,9 +955,9 @@ def results_confirm(
 ) -> Any:
     """Confirm the results and finish the workflow."""
     try:
-        approve_result(run_id)
+        approve_result(run_id, reviewer_user_id=user.id)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return templates.TemplateResponse(
         request,
         "partials/success.html",
@@ -973,12 +973,13 @@ def results_confirm(
 def results_reject(
     request: Request,
     run_id: uuid.UUID,
+    reason: str = Form(""),
     user: Any = Depends(require_ui_auth),
     _: None = Depends(require_execution_run_access),
 ) -> Any:
     """Reject the results and return to the mapping review page."""
     try:
-        spec_id = reject_result(run_id)
+        spec_id = reject_result(run_id, reason, reviewer_user_id=user.id)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return _htmx_redirect(request, f"/mapping/{spec_id}")

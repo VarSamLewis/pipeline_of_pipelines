@@ -16,7 +16,7 @@ from typing import Any
 
 from pgvector.sqlalchemy import Vector
 from pydantic import BaseModel, Field
-from sqlalchemy import UniqueConstraint
+from sqlalchemy import Enum, UniqueConstraint
 from sqlmodel import JSON, Column, SQLModel, Text
 from sqlmodel import Field as SQLField
 
@@ -79,6 +79,14 @@ class ExecutionStatus(str, enum.Enum):
     FAILED = "failed"
     TIMED_OUT = "timed_out"
     CANCELLED = "cancelled"
+
+
+class ResultReviewStatus(str, enum.Enum):
+    """Human decisions, independent of the technical execution outcome."""
+
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
 
 
 class PlatformRole(str, enum.Enum):
@@ -701,6 +709,19 @@ class ExecutionRun(SQLModel, table=True):
     )
     target_environment: str = SQLField(default="local")
     status: ExecutionStatus = SQLField(default=ExecutionStatus.PENDING)
+    review_status: ResultReviewStatus = SQLField(
+        default=ResultReviewStatus.PENDING,
+        sa_column=Column(
+            Enum(ResultReviewStatus, native_enum=False),
+            nullable=False,
+            server_default="PENDING",
+        ),
+    )
+    reviewed_by_user_id: uuid.UUID | None = SQLField(
+        default=None, foreign_key="user.id"
+    )
+    reviewed_at: datetime.datetime | None = SQLField(default=None)
+    review_reason: str | None = SQLField(default=None, sa_column=Column(Text))
     logs: dict[str, Any] = SQLField(default={}, sa_column=Column(JSON))
     error_message: str | None = SQLField(default=None, sa_column=Column(Text))
     started_at: datetime.datetime | None = SQLField(default=None)

@@ -66,6 +66,7 @@ from models import (
     PipelineOutputFolder,
     PlatformRole,
     RawFile,
+    ResultReviewStatus,
     TargetSchema,
     ValidationResult,
 )
@@ -82,12 +83,7 @@ from repositories.clients import (
     create_ingestion_batch,
     get_client_by_id,
 )
-from repositories.executions import (
-    approve_result as approve_result_record,
-)
-from repositories.executions import (
-    reject_result as reject_result_record,
-)
+from repositories.executions import review_result
 from repositories.mappings import create_revision, lock_mapping, require_editable
 from sqlmodel import select
 
@@ -221,6 +217,7 @@ def list_organization_runs(
                 "id": run.id,
                 "client_name": client.name,
                 "status": run.status.value,
+                "review_status": run.review_status.value,
                 "target_environment": run.target_environment,
                 "started_at": run.started_at,
                 "finished_at": run.finished_at,
@@ -898,24 +895,39 @@ def reject_mapping(
         return spec
 
 
-def approve_result(run_id: uuid.UUID) -> ExecutionRun:
+def approve_result(run_id: uuid.UUID, *, reviewer_user_id: uuid.UUID) -> ExecutionRun:
     """Record the explicit human approval gate for generated results."""
     with get_session() as session:
-        run = approve_result_record(session, run_id)
-        session.commit()
-        _update_execution_log(run_id, status=run.status.value)
-        return run
-
-
-def reject_result(run_id: uuid.UUID, reason: str = "") -> uuid.UUID:
-    """Reject generated results and return their mapping spec for review."""
-    with get_session() as session:
-        run = reject_result_record(session, run_id, reason)
+        run = review_result(
+            session, run_id, ResultReviewStatus.APPROVED, reviewer_user_id
+        )
         session.commit()
         _update_execution_log(
             run_id,
             status=run.status.value,
-            rejection_reason=reason,
+            review_status=run.review_status.value,
+            reviewed_by_user_id=str(run.reviewed_by_user_id),
+            reviewed_at=run.reviewed_at.isoformat() if run.reviewed_at else None,
+        )
+        return run
+
+
+def reject_result(
+    run_id: uuid.UUID, reason: str = "", *, reviewer_user_id: uuid.UUID
+) -> uuid.UUID:
+    """Reject generated results and return their mapping spec for review."""
+    with get_session() as session:
+        run = review_result(
+            session, run_id, ResultReviewStatus.REJECTED, reviewer_user_id, reason
+        )
+        session.commit()
+        _update_execution_log(
+            run_id,
+            status=run.status.value,
+            review_status=run.review_status.value,
+            reviewed_by_user_id=str(run.reviewed_by_user_id),
+            reviewed_at=run.reviewed_at.isoformat() if run.reviewed_at else None,
+            review_reason=run.review_reason,
         )
         return run.mapping_spec_id
 

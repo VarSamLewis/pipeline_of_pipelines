@@ -115,6 +115,14 @@ sequenceDiagram
   **Create draft revision** action, or `pop revise mapping.json --output draft.json`.
   Revisions retain ancestry, copy columns to new IDs, and require fresh approval.
   Family version allocation and mapping edits/approval use row locks.
+- **Result lifecycle:** execution progresses from pending/running to success or
+  failure independently of human review (`pending`, `approved`, `rejected`). Only
+  successful runs can be reviewed. Decisions retain reviewer identity, time and
+  reason without altering execution completion time. Repeated identical decisions
+  are idempotent; conflicting decisions require a new revision/run. Use the result
+  page, execution-run API, or `pop review RUN_ID [--reject --reason TEXT]`.
+  Legacy run statuses/logs are retained; migration cannot infer past approvals or
+  distinguish old technical failures from business rejections.
 - **Model responsibility:** interpret transformation intent and generate the entire
   script. Mapping expressions are suggestions, not executable templates.
 - **Application responsibility:** enforce access and approval gates, check syntax

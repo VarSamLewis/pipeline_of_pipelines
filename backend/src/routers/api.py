@@ -1756,6 +1756,8 @@ def execute_pipeline(
         return {
             "execution_run_id": str(run_id),
             "spec_id": str(spec_id),
+            "status": "success",
+            "review_status": "pending",
             "target_environment": payload.get("target_environment", "local"),
             "csv_paths": {
                 Path(name).stem: str(get_artifact_store().folder(spec_id) / name)
@@ -1871,6 +1873,12 @@ def get_execution_run(
         "id": str(run.id),
         "mapping_spec_id": str(run.mapping_spec_id),
         "status": run.status.value,
+        "review_status": run.review_status.value,
+        "reviewed_by_user_id": str(run.reviewed_by_user_id)
+        if run.reviewed_by_user_id
+        else None,
+        "reviewed_at": run.reviewed_at.isoformat() if run.reviewed_at else None,
+        "review_reason": run.review_reason,
         "started_at": run.started_at.isoformat() if run.started_at else None,
         "finished_at": run.finished_at.isoformat() if run.finished_at else None,
         "validation_results": [
@@ -1928,6 +1936,7 @@ def list_execution_runs_endpoint(
                 "id": str(r.id),
                 "mapping_spec_id": str(r.mapping_spec_id),
                 "status": r.status.value,
+                "review_status": r.review_status.value,
                 "target_environment": r.target_environment,
                 "started_at": r.started_at.isoformat() if r.started_at else None,
                 "finished_at": r.finished_at.isoformat() if r.finished_at else None,
@@ -1946,13 +1955,15 @@ def approve_execution_run_endpoint(
 ) -> dict[str, Any]:
     """Publish an execution run (approver only)."""
     try:
-        run = approve_result(run_id)
+        run = approve_result(run_id, reviewer_user_id=user.id)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {
         "id": str(run.id),
         "status": run.status.value,
-        "approved_by": user.email,
+        "review_status": run.review_status.value,
+        "reviewed_by_user_id": str(run.reviewed_by_user_id),
+        "reviewed_at": run.reviewed_at.isoformat() if run.reviewed_at else None,
     }
 
 
@@ -1967,10 +1978,10 @@ def reject_execution_run_endpoint(
 ) -> dict[str, Any]:
     """Reject an execution run and return it for correction."""
     try:
-        reject_result(run_id, payload.get("reason", ""))
+        reject_result(run_id, payload.get("reason", ""), reviewer_user_id=user.id)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return {"id": str(run_id), "status": "failed"}
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"id": str(run_id), "status": "success", "review_status": "rejected"}
 
 
 # ---------------------------------------------------------------------------
