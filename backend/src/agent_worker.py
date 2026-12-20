@@ -28,7 +28,7 @@ from agent_runner import (
 )
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
-from pipeline_diagnostics import safe_error_text
+from pipeline_diagnostics import log_failure, safe_error_text
 from sandbox_worker import (
     MAX_OUTPUT_BYTES,
     MAX_SCRIPT_BYTES,
@@ -263,16 +263,43 @@ def preflight(provider: AgentProvider) -> JSONResponse:
     _claim()
     ready = False
     metadata: dict[str, Any] = {}
+    error: str | None = None
     try:
         with tempfile.TemporaryDirectory(prefix="agent-preflight-") as directory:
-            status, _, metadata = _run_opencode(
+            status, diagnostics, metadata = _run_opencode(
                 Path(directory), provider, "Reply exactly OK. Do not use tools.", 45
             )
             ready = status == "completed"
-    except Exception:
-        pass  # Credentials and upstream payloads must never appear in HTTP errors.
+            if not ready:
+                error = f"OpenCode preflight {status}"
+                error += f" (CLI exit code: {metadata.get('return_code', 'unknown')})"
+                for line in diagnostics.get("events.jsonl", "").splitlines():
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(event, dict) and event.get("type") == "error":
+                        error = f"{error}: {json.dumps(event.get('error', {}))}"
+                stderr = diagnostics.get("runner.log", "").strip()
+                if stderr:
+                    error += f"; CLI diagnostic: {stderr}"
+    except Exception as exc:
+        # No request/provider object or environment dump reaches the response.
+        error = f"OpenCode preflight setup failed ({type(exc).__name__})"
+        if isinstance(exc, subprocess.CalledProcessError):
+            stderr = exc.stderr
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode(errors="replace")
+            if isinstance(stderr, str) and stderr.strip():
+                error += f": {stderr.strip()}"
+        elif isinstance(exc, subprocess.TimeoutExpired):
+            error += f": CLI startup exceeded {exc.timeout} seconds"
+    if error:
+        error = safe_error_text(error, provider.api_key.get_secret_value(), limit=2000)
+        log_failure("agent_preflight_failed", diagnostic=error)
     return JSONResponse(
-        {"ready": ready, "metadata": metadata}, background=BackgroundTask(_exit_worker)
+        {"ready": ready, "metadata": metadata, "error": error},
+        background=BackgroundTask(_exit_worker),
     )
 
 

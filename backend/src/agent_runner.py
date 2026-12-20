@@ -9,7 +9,7 @@ from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
 import httpx
-from pipeline_diagnostics import PipelineExecutionError
+from pipeline_diagnostics import PipelineExecutionError, safe_error_text
 from pydantic import BaseModel, Field, SecretStr
 
 MAX_DIAGNOSTIC_BYTES = 2 * 1024 * 1024
@@ -137,14 +137,36 @@ class AgentRunner:
             )
             response.raise_for_status()
             payload = response.json()
+            if isinstance(payload, dict) and payload.get("ready") is not True:
+                diagnostic = payload.get("error")
+                if isinstance(diagnostic, str) and diagnostic:
+                    raise PipelineExecutionError(
+                        "Agent provider preflight failed: "
+                        + safe_error_text(
+                            diagnostic, provider.api_key.get_secret_value()
+                        )
+                        + ". No attempt was consumed.",
+                        503,
+                    )
             if not isinstance(payload, dict) or payload.get("ready") is not True:
                 raise ValueError("Provider smoke request did not complete")
             metadata = payload.get("metadata", {})
             return metadata if isinstance(metadata, dict) else {}
+        except PipelineExecutionError:
+            raise
         except (httpx.HTTPError, ValueError) as exc:
             # Do not expose the request body, credential, or remote auth diagnostics.
+            if isinstance(exc, httpx.HTTPStatusError):
+                reason = f"worker HTTP {exc.response.status_code}"
+            elif isinstance(exc, httpx.TimeoutException):
+                reason = "worker request timed out"
+            elif isinstance(exc, httpx.HTTPError):
+                reason = f"worker transport error ({type(exc).__name__})"
+            else:
+                reason = "worker returned an invalid or unsuccessful preflight response"
             raise PipelineExecutionError(
-                "Agent provider preflight failed; check worker availability, provider "
+                f"Agent provider preflight failed ({reason}); "
+                "check worker availability, provider "
                 "configuration, credentials and model access. No attempt was consumed.",
                 503,
             ) from exc

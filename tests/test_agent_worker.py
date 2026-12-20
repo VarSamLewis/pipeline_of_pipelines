@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import subprocess
 import sys
 import threading
 import uuid
@@ -172,3 +173,86 @@ def test_worker_kills_remaining_child_processes(fake_cli: Path, tmp_path: Path) 
     process = Path(f"/proc/{(root / 'child.pid').read_text()}/stat")
     # A killed orphan may remain a zombie briefly until the system init reaps it.
     assert not process.exists() or process.read_text().split()[2] == "Z"
+
+
+@pytest.mark.parametrize("status", ["failed", "timed_out"])
+def test_preflight_failure_is_logged_and_returned_with_redacted_diagnostics(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, status: str
+) -> None:
+    import agent_worker
+    from pipeline_diagnostics import LOGGER
+
+    secret = "private-provider-key"
+    events = "\n".join(
+        [
+            "malformed event",
+            json.dumps(
+                {
+                    "type": "error",
+                    "error": {
+                        "type": "provider.no-route",
+                        "message": f"Model unavailable {secret}",
+                    },
+                }
+            ),
+        ]
+    )
+    monkeypatch.setenv("AGENT_WORKER", "true")
+    monkeypatch.setattr(agent_worker, "_busy", threading.Lock())
+    monkeypatch.setattr(agent_worker, "_exit_worker", lambda: None)
+    monkeypatch.setattr(LOGGER, "handlers", [caplog.handler])
+    monkeypatch.setattr(
+        agent_worker,
+        "_run_opencode",
+        lambda *args: (
+            status,
+            {"events.jsonl": events, "runner.log": f"Bearer {secret}"},
+            {"return_code": -9},
+        ),
+    )
+    payload = json.loads(_provider().model_dump_json())
+    payload["api_key"] = secret
+    with TestClient(agent_worker.app) as client:
+        response = client.post("/preflight", json=payload)
+    assert response.status_code == 200
+    result = response.json()
+    assert result["ready"] is False
+    assert status in result["error"]
+    assert "provider.no-route" in result["error"]
+    assert "CLI exit code: -9" in result["error"]
+    assert secret not in response.text
+    assert secret not in caplog.text
+    assert "agent_preflight_failed" in caplog.text
+    assert "[REDACTED]" in result["error"]
+
+
+@pytest.mark.parametrize("failure", ["startup_error", "startup_timeout"])
+def test_preflight_setup_failure_preserves_safe_cli_diagnostics(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    import agent_worker
+
+    def run(*args: object) -> None:
+        if failure == "startup_error":
+            raise subprocess.CalledProcessError(
+                1,
+                ["opencode", "--version"],
+                stderr="Cannot initialize CLI private-provider-key",
+            )
+        raise subprocess.TimeoutExpired(["opencode", "--version"], 10)
+
+    monkeypatch.setenv("AGENT_WORKER", "true")
+    monkeypatch.setattr(agent_worker, "_busy", threading.Lock())
+    monkeypatch.setattr(agent_worker, "_exit_worker", lambda: None)
+    monkeypatch.setattr(agent_worker, "_run_opencode", run)
+    payload = json.loads(_provider().model_dump_json())
+    payload["api_key"] = "private-provider-key"
+    with TestClient(agent_worker.app) as client:
+        result = client.post("/preflight", json=payload).json()
+    assert result["ready"] is False
+    assert "private-provider-key" not in result["error"]
+    assert (
+        "Cannot initialize CLI" in result["error"]
+        if failure == "startup_error"
+        else "exceeded 10 seconds" in result["error"]
+    )
