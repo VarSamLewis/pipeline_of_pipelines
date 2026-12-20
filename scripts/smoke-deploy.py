@@ -37,8 +37,10 @@ def main(url: str, worker_url: str | None = None) -> None:
 
     if worker_url:
         request = Request(
-            f"{worker_url.rstrip('/')}/execute",
-            data=b'{"script":"pass","mapping":{},"sources":{}}',
+            f"{worker_url.rstrip('/')}/run",
+            # Deliberately invalid and credential-free: IAM must reject before
+            # application validation. An exposed worker returns 422, not 403.
+            data=b'{}',
             headers={"Content-Type": "application/json"},
             method="POST",
         )

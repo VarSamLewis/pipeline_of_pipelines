@@ -48,7 +48,7 @@ def test_healthy_api_without_worker_fails_smoke_check(
     assert calls == ["https://app.test/health", "https://app.test/capabilities"]
 
 
-@pytest.mark.parametrize("worker_status", [200, 403, 500])
+@pytest.mark.parametrize("worker_status", [200, 403, 404, 422, 500])
 def test_connected_worker_must_reject_anonymous_execution(
     monkeypatch: pytest.MonkeyPatch,
     smoke_deploy: ModuleType,
@@ -75,4 +75,4 @@ def test_connected_worker_must_reject_anonymous_execution(
     else:
         with pytest.raises(SystemExit, match="Candidate worker"):
             smoke_deploy.main("https://app.test", "https://worker.test")
-    assert calls[-1] == "https://worker.test/execute"
+    assert calls[-1] == "https://worker.test/run"

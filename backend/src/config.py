@@ -58,6 +58,9 @@ class Settings:
     ui_preview_local: bool
     pipeline_execution_timeout_seconds: int
     candidate_worker_url: str
+    pipeline_generator: str
+    agent_timeout_seconds: int
+    agent_provider_runtime: str
     max_upload_size_bytes: int
     max_source_files: int
     max_total_upload_size_bytes: int
@@ -100,6 +103,17 @@ class Settings:
                 "request timeout"
             )
         data_dir = Path(values.get("PIPELINE_DATA_DIR", root / "data")).resolve()
+        pipeline_generator = values.get("PIPELINE_GENERATOR", "opencode")
+        if pipeline_generator not in {"legacy", "opencode"}:
+            raise ValueError("PIPELINE_GENERATOR must be legacy or opencode")
+        agent_timeout_seconds = int(values.get("AGENT_TIMEOUT_SECONDS", "240"))
+        if not 30 <= agent_timeout_seconds <= 300:
+            raise ValueError("AGENT_TIMEOUT_SECONDS must be between 30 and 300")
+        agent_provider_runtime = values.get("AGENT_PROVIDER_RUNTIME", "openai")
+        if agent_provider_runtime not in {"openai", "openai-compatible"}:
+            raise ValueError(
+                "AGENT_PROVIDER_RUNTIME must be openai or openai-compatible"
+            )
         app_environment = values.get("APP_ENVIRONMENT", "local").lower()
         session_secret_key = values.get("SESSION_SECRET_KEY")
         auth_bypass_local = _as_bool(values.get("AUTH_BYPASS_LOCAL"))
@@ -170,6 +184,9 @@ class Settings:
                 values.get("PIPELINE_EXECUTION_TIMEOUT_SECONDS", "120")
             ),
             candidate_worker_url=values.get("CANDIDATE_WORKER_URL", ""),
+            pipeline_generator=pipeline_generator,
+            agent_timeout_seconds=agent_timeout_seconds,
+            agent_provider_runtime=agent_provider_runtime,
             max_upload_size_bytes=int(values.get("MAX_UPLOAD_SIZE_BYTES", "52428800")),
             max_source_files=int(values.get("MAX_SOURCE_FILES", "10")),
             max_total_upload_size_bytes=int(

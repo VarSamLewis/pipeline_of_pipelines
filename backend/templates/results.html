@@ -57,12 +57,19 @@
         </ul>
       </section>
       {% endif %}
+      {% if agent_report %}
+      <section class="card">
+        <h2>Agent report</h2>
+        <p class="muted">Agent-authored diagnostics, not an automated approval. Review the output and assumptions yourself.</p>
+        <pre>{{ agent_report }}</pre>
+      </section>
+      {% endif %}
     </div>
 
     <aside class="mapping-summary card">
       <p class="eyebrow">Result actions</p>
       <h2>Next action</h2>
-      <p class="muted">Confirm when the generated output and validation results are ready for delivery.</p>
+      <p class="muted">You verify the result. Inspect the generated output and code, then accept or reject it. Execution success does not mean the output is correct.</p>
       {% if run.status.value == 'success' and run.review_status.value == 'pending' %}
       <form hx-post="/results/{{ run_id }}/confirm" hx-target="#results-action-result" hx-swap="innerHTML"><button class="btn btn-primary" type="submit">Accept results</button></form>
       <form hx-post="/results/{{ run_id }}/reject" hx-target="#results-action-result" hx-swap="innerHTML"><label for="review-reason">Reason for rejection</label><input id="review-reason" name="reason" type="text"><button class="btn" type="submit">Reject and return to mapping review</button></form>

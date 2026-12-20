@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import uuid
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -21,6 +22,9 @@ os.environ.setdefault(
     ),
 )
 os.environ.setdefault("AUTH_BYPASS_LOCAL", "true")
+# Existing compatibility tests exercise the legacy transport explicitly; the
+# OpenCode tests override settings and assert the production path has no verifier.
+os.environ.setdefault("PIPELINE_GENERATOR", "legacy")
 os.environ.setdefault("BYOK_ENCRYPTION_KEY", Fernet.generate_key().decode())
 
 from db_ops import get_engine, get_session, upgrade_database  # noqa: E402
@@ -43,11 +47,12 @@ POSTGRES_AVAILABLE = _postgres_available()
 
 
 @pytest.fixture
-def client() -> TestClient:
-    """Return a FastAPI TestClient."""
+def client() -> Iterator[TestClient]:
+    """Run normal application startup, including local review-user provisioning."""
     from app import app
 
-    return TestClient(app)
+    with TestClient(app) as test_client:
+        yield test_client
 
 
 @pytest.fixture

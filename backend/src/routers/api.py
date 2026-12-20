@@ -1594,9 +1594,11 @@ def execute_pipeline(
 def prepare_pipeline_candidate(
     spec_id: uuid.UUID, user: Any = Depends(require_auth)
 ) -> dict[str, Any]:
-    """Run no more than three isolated previews before requesting code review."""
+    """Prepare a bounded candidate using the configured generation backend."""
     try:
         candidate = prepare_candidate(spec_id)
+    except PipelineExecutionError as exc:
+        raise HTTPException(exc.status_code, detail=str(exc)) from exc
     except WorkerUnavailableError as exc:
         raise HTTPException(503, detail=str(exc)) from exc
     except (RuntimeError, ValueError) as exc:

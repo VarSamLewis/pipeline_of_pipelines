@@ -1075,4 +1075,5 @@ def get_result_review(run_id: uuid.UUID) -> dict[str, Any]:
         "results_csv": read_optional(results_name),
         "pipeline_py": read_optional(pipeline_name),
         "mapping_json": read_optional(mapping_name),
+        "agent_report": read_optional("report.md"),
     }

@@ -14,6 +14,13 @@ from typing import Any, cast
 
 import httpx
 import polars as pl
+from agent_runner import (
+    AgentDispatchUncertainError,
+    AgentNotStartedError,
+    AgentProvider,
+    AgentRequest,
+    AgentRunner,
+)
 from byok import get_organization_api_key, get_organization_provider_base_url
 from codegen import (
     generated_artifact_filenames,
@@ -50,6 +57,7 @@ from repositories.executions import (
     record_validation_results,
 )
 from sandbox_worker import (
+    MAX_OUTPUT_BYTES,
     MAX_SOURCE_BYTES,
     MAX_TOTAL_SOURCE_BYTES,
     CandidateRequest,
@@ -58,9 +66,9 @@ from sandbox_worker import (
 from sqlmodel import select
 
 MAX_CANDIDATE_RUNS = 3  # Generation attempts, including syntax and preview failures.
-# A prepare request runs at most one LLM call plus preview per attempt, and the
-# API caps requests at 600s. The lease must comfortably exceed that ceiling so
-# an in-flight request is never reclaimed by a concurrent one.
+# The API caps requests at 600s; agent deployments must enforce a lifetime below
+# 480s. Keep the lease beyond both so an uncertain dispatched run cannot overlap
+# a replacement after a client disconnect.
 CANDIDATE_LEASE_SECONDS = 900
 
 
@@ -197,7 +205,8 @@ def _reserve_attempt(spec_id: uuid.UUID) -> PipelineCandidate:
         if any(item.status == "running" for item in previous):
             raise ValueError("A candidate preview is already running")
         if any(
-            item.status in {"passed", "publishing", "approved"} for item in previous
+            item.status in {"ready", "passed", "publishing", "approved"}
+            for item in previous
         ):
             raise ValueError("A candidate is already awaiting review or approved")
         if previous and previous[-1].result.get("stop_reason") == "duplicate_failure":
@@ -280,7 +289,9 @@ def _reload_candidate(candidate: PipelineCandidate) -> PipelineCandidate:
 
 
 def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
-    """Try at most three revisions, stopping for review at the first passing one."""
+    """Prepare a candidate using the explicitly configured generation backend."""
+    if get_settings().pipeline_generator == "opencode":
+        return _prepare_agent_candidate(spec_id)
     if not get_settings().candidate_worker_url:
         raise PipelineExecutionError(
             "Isolated candidate worker is not configured. No script was executed. "
@@ -507,6 +518,166 @@ def prepare_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
                 return candidate
 
 
+def _prepare_agent_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
+    """One fresh harness run, never the legacy outer generation/repair loop."""
+    settings = get_settings()
+    if not settings.candidate_worker_url:
+        raise PipelineExecutionError(
+            "OpenCode requires CANDIDATE_WORKER_URL for the existing worker service. "
+            "No legacy fallback or script execution was attempted.",
+            503,
+        )
+    mapping = load_mapping_spec(spec_id)
+    if mapping.get("status") != MappingSpecStatus.APPROVED.value:
+        raise ValueError("Approve the mapping before preparing candidate code")
+    sources, hashes = _source_snapshots(mapping)
+    runtime_mapping = {
+        **mapping,
+        "runtime_source_manifest": [
+            {
+                "runtime_filename": name,
+                "raw_file_id": name.split("_", 1)[0],
+                "original_filename": name.split("_", 1)[-1],
+                "file_type": Path(name).suffix.lower().lstrip("."),
+            }
+            for name in sorted(sources)
+        ],
+    }
+    with get_session() as session:
+        spec = get_mapping_spec(session, spec_id)
+        client = session.get(Client, spec.client_id) if spec else None
+        if client is None or client.organization_id is None:
+            raise ValueError("Client organization not found")
+        key = get_organization_api_key(session, client.organization_id)
+        endpoint = get_organization_provider_base_url(session, client.organization_id)
+    if not key or not endpoint:
+        raise PipelineExecutionError(
+            "Configure an organization model provider first", 503
+        )
+    try:
+        provider = AgentProvider.model_validate(
+            {
+                "model": settings.pipeline_model,
+                "base_url": endpoint,
+                "api_key": key,
+                "runtime": settings.agent_provider_runtime,
+            }
+        )
+    except ValueError as exc:
+        # Validation errors embed input values; a misplaced key must not be echoed.
+        raise PipelineExecutionError(
+            "Invalid agent provider/model configuration", 503
+        ) from exc
+    runner = AgentRunner(
+        settings.candidate_worker_url, allow_local=settings.auth_bypass_local
+    )
+    preflight_metadata = runner.preflight(provider)  # Before candidate reservation.
+    candidate = _reserve_attempt(spec_id)
+    candidate.plan = runtime_mapping
+    candidate.source_hashes = hashes
+    candidate.mode = "script"
+    candidate.result = {"generator": "opencode", "preflight": preflight_metadata}
+    stage = "agent_execution"
+    try:
+        result = runner.run(
+            AgentRequest(
+                attempt_id=candidate.id,
+                provider=provider,
+                mapping=runtime_mapping,
+                sources=sources,
+                timeout_seconds=settings.agent_timeout_seconds,
+            )
+        )
+        # Persist useful failures too. Never trust the agent's report as acceptance.
+        candidate.result = {
+            "generator": "opencode",
+            "agent_status": result.status,
+            "agent": result.metadata,
+            "preflight": preflight_metadata,
+        }
+        stage = "artifact_storage"
+        store = get_artifact_store()
+        for name, text in result.diagnostics.items():
+            if name not in {"events.jsonl", "runner.log", "report.md"}:
+                raise ValueError("Unexpected agent diagnostic filename")
+            if len(text.encode()) > 2 * 1024 * 1024:
+                raise ValueError("Agent diagnostics exceed limit")
+            store.write_artifact(
+                candidate.id, name, safe_error_text(text, key, limit=None).encode()
+            )
+        if result.script:
+            candidate.script = result.script
+            stage = "script_storage"
+            store.write_artifact(candidate.id, "pipeline.py", result.script.encode())
+        stage = "agent_execution"
+        if result.status == "timed_out":
+            raise TimeoutError("OpenCode exceeded the configured run deadline")
+        if result.status != "completed":
+            raise ValueError(result.error or f"Agent run {result.status}")
+        if "report.md" not in result.diagnostics:
+            raise ValueError("Agent did not produce the required report")
+        # Artifact integrity/size checks are not correctness verification. The
+        # harness owns execution/testing; the existing result-review flow is human.
+        script_from_proposal({"script": result.script})
+        if not result.outputs:
+            raise ValueError("Agent produced no output artifacts")
+        stage = "artifact_storage"
+        output_hashes = {}
+        total = 0
+        for name, encoded in result.outputs.items():
+            if Path(name).name != name or not name.endswith(".csv") or "\\" in name:
+                raise ValueError("Invalid agent output filename")
+            data = base64.b64decode(encoded, validate=True)
+            total += len(data)
+            if total > MAX_OUTPUT_BYTES:
+                raise ValueError("Agent outputs exceed artifact size limit")
+            store.write_artifact(candidate.id, name, data)
+            output_hashes[name] = hashlib.sha256(data).hexdigest()
+        for name, encoded in sources.items():
+            store.write_artifact(
+                candidate.id, f"source_{name}", base64.b64decode(encoded)
+            )
+        candidate.result.update(
+            outputs=list(result.outputs),
+            output_hashes=output_hashes,
+            source_snapshots=list(sources),
+            validation=[],
+            review_required=True,
+            mapping_hash=_mapping_hash(mapping),
+            script_sha256=hashlib.sha256(candidate.script.encode()).hexdigest(),
+        )
+        candidate.status = "ready"
+        stage = "candidate_recording"
+        _save_candidate(candidate, expected_status="running")
+    except AgentNotStartedError:
+        _discard_attempt(candidate)
+        raise
+    except AgentDispatchUncertainError:
+        # A lost HTTP response is not proof the remote process stopped. Keep the
+        # running lease (900s > runner/deployment deadlines) until safe reclaim.
+        _save_candidate(candidate, expected_status="running")
+        raise
+    except CandidateSupersededError:
+        return _reload_candidate(candidate)
+    except Exception as exc:
+        details = failure_details(stage, exc, key)
+        details["worker_requested"] = True
+        candidate.status = "failed"
+        candidate.result.update(error=safe_error_text(str(exc), key), **details)
+        log_failure(
+            "pipeline_candidate_failed",
+            mapping_spec_id=spec_id,
+            candidate_id=candidate.id,
+            attempt=candidate.attempt,
+            **details,
+        )
+        try:
+            _save_candidate(candidate, expected_status="running")
+        except CandidateSupersededError:
+            return _reload_candidate(candidate)
+    return candidate
+
+
 def get_candidates(spec_id: uuid.UUID) -> list[PipelineCandidate]:
     with get_session() as session:
         return list(
@@ -583,6 +754,7 @@ def _publish_candidate(candidate_id: uuid.UUID, reviewer: str) -> uuid.UUID:
                 verified_outputs[name] = data
             plan = row.plan
             script = row.script
+            is_agent = row.result.get("generator") == "opencode"
             output_names = list(row.result["outputs"])
             spec = get_mapping_spec(session, spec_id)
             client = session.get(Client, spec.client_id) if spec else None
@@ -621,6 +793,10 @@ def _publish_candidate(candidate_id: uuid.UUID, reviewer: str) -> uuid.UUID:
         )
         store.write_artifact(spec_id, filenames["pipeline"], script.encode())
         store.write_artifact(spec_id, filenames["mapping"], json.dumps(plan).encode())
+        if is_agent:
+            store.write_artifact(
+                spec_id, "report.md", store.read_artifact(candidate_id, "report.md")
+            )
         frames: dict[str, pl.DataFrame] = {}
         for name, data in verified_outputs.items():
             store.write_artifact(spec_id, name, data)
@@ -682,7 +858,7 @@ def _rollback_publication(candidate_id: uuid.UUID) -> bool:
         row = _lock_candidate(session, candidate_id, status="publishing")
         if row is None or row.result.get("publishing_run_id"):
             return False
-        row.status = "passed"
+        row.status = "ready" if row.result.get("generator") == "opencode" else "passed"
         row.result = {
             key: value
             for key, value in row.result.items()
@@ -706,8 +882,8 @@ def approve_candidate(
             )
             .with_for_update()
         ).first()
-        if row is None or row.status != "passed":
-            raise ValueError("Candidate must pass preview and await review")
+        if row is None or row.status not in {"ready", "passed"}:
+            raise ValueError("Candidate must be ready for review")
         row.status = "publishing"
         session.add(row)
         session.commit()
@@ -715,14 +891,16 @@ def approve_candidate(
 
 
 def execute_candidate(spec_id: uuid.UUID, reviewer: str) -> uuid.UUID:
-    """Produce and publish a validated candidate without changing the user flow.
+    """Retain generated artifacts for the existing human result-review flow.
 
     Candidate code, snapshots, hashes, and validation remain retained as audit
     records.  The person who approved the mapping does not need to operate a
     separate code-review screen to receive their target-schema output.
     """
     candidates = get_candidates(spec_id)
-    pending = next((item for item in candidates if item.status == "passed"), None)
+    pending = next(
+        (item for item in candidates if item.status in {"ready", "passed"}), None
+    )
     if pending is None:
         if (
             candidates
@@ -734,7 +912,7 @@ def execute_candidate(spec_id: uuid.UUID, reviewer: str) -> uuid.UUID:
         ):
             raise candidate_execution_error(candidates[-1])
         pending = prepare_candidate(spec_id)
-    if pending.status != "passed":
+    if pending.status not in {"ready", "passed"}:
         raise candidate_execution_error(pending)
     return approve_candidate(spec_id, pending.id, reviewer)
 

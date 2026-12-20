@@ -59,6 +59,8 @@ py-modules = [
     "app",
     "authorization",
     "adaptive_pipeline",
+    "agent_runner",
+    "agent_worker",
     "artifact_store",
     "auth_service",
     "codegen",

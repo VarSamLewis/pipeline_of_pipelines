@@ -144,6 +144,24 @@ sequenceDiagram
   do not regenerate code when publishing. Publication checkpoints support recovery
   after interrupted requests.
 
+## OpenCode generation and human result review
+
+With `PIPELINE_GENERATOR=opencode`, `agent_runner.py` calls the existing one-shot
+worker running `agent_worker.py` for a provider preflight and one harness run per
+application attempt. That worker has shell access and model-provider egress, but
+must have no application credentials or other tenants' files. It explicitly
+registers the configured provider/model and receives one organization model key.
+Source values may be sent to that provider during inspection.
+
+There is no verification service or application-side rerun. OpenCode executes and
+tests its code; generated artifacts and the agent report go to the existing human
+result-review flow. Execution success is not correctness approval. The API checks
+artifact transport/integrity, not schema or business correctness. Terraform reuses
+the worker resource with the shared image, provider egress and a longer timeout.
+Internal repairs belong to OpenCode, not an outer application repair loop. See
+[worker setup and human review](agent-runner.md). The earlier diagrams describe
+the legacy implementation retained during migration.
+
 ## Code map
 
 Uploads (API, browser, local folders and Drive snapshots) use
@@ -167,6 +185,7 @@ entries as those handlers migrate; do not expand the list for new features.
 | Ingestion and evidence | `backend/src/parser.py`, `backend/src/db_ops.py` |
 | Mapping proposals | `backend/src/mapping.py` |
 | Complete-script generation | `backend/src/codegen.py` |
+| OpenCode worker and human review | `backend/src/agent_runner.py`, `backend/src/agent_worker.py`, `Dockerfile` |
 | Candidate retries and publication | `backend/src/adaptive_pipeline.py` |
 | Container execution | `backend/src/sandbox_worker.py` |
 | Validation and execution records | `backend/src/pipeline.py` |

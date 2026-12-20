@@ -203,9 +203,19 @@ variable "embedding_model" {
 }
 
 variable "candidate_worker_enabled" {
-  description = "Point the API at the isolated candidate worker. Keep false until the Cloud Run isolation checklist has been verified against a non-production deployment."
+  description = "Point the API at the existing OpenCode worker. Generated outputs await human result review."
   type        = bool
   default     = false
+}
+
+variable "agent_provider_runtime" {
+  description = "OpenCode runtime for organization provider endpoints: native OpenAI or Chat-Completions compatible."
+  type        = string
+  default     = "openai"
+  validation {
+    condition     = contains(["openai", "openai-compatible"], var.agent_provider_runtime)
+    error_message = "agent_provider_runtime must be openai or openai-compatible."
+  }
 }
 
 variable "db_tier" {
