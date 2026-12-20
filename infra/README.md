@@ -97,8 +97,10 @@ OpenCode executes and tests its pipeline; a person verifies the resulting output
 through the existing accept/reject flow. The API does not rerun the script or
 apply automatic schema/data-quality approval gates.
 
-The worker needs provider connectivity. Existing firewall rules and private VPC
-attachment are unchanged by this integration. It still has no project IAM roles,
+The worker needs provider connectivity and uses Cloud Run's default internet
+egress, without a VPC attachment. Application networking and the legacy firewall
+resource are unchanged; that firewall no longer applies to the worker. It still
+has no project IAM roles,
 application secrets or Cloud SQL mount, and permits authenticated invocation only
 by the application service account. Concurrency remains one and the container
 exits after each request. CPU/memory limits become 2 CPUs and 4 GiB. The outer
@@ -111,14 +113,15 @@ no additional agent-worker URL. Review the Terraform plan and test with syntheti
 inputs before updating the deployed image/configuration. These code changes do
 not apply Terraform or deploy anything themselves.
 
-### Existing network configuration reference
+### Legacy VPC firewall reference
 
-The notes below describe the repository's existing network configuration, retained
-without changes. They do not establish live provider reachability; verify that
-against the deployed worker. Do not provision a separate verification service.
+The firewall resource below is retained for migration reference, but the OpenCode
+worker is no longer attached to its VPC. Do not reattach the worker to the old
+deny-all route: that blocks provider calls and causes preflight timeouts. Verify
+provider connectivity after deploying. Do not provision a verification service.
 
-The candidate worker runs model-authored transformation code in a
-separate Cloud Run service. It uses Direct VPC egress and a targeted firewall
+The former execution-only worker ran model-authored transformation code in a
+separate Cloud Run service. It used Direct VPC egress and a targeted firewall
 rule which denies all outbound traffic. The denial prevents a candidate script
 from sending source data to arbitrary network endpoints; the worker has no app
 secrets, Cloud SQL mount, or project IAM roles.
@@ -136,15 +139,14 @@ Before using real client data, verify the deployed worker has:
 
 - The dedicated candidate service account, with no project IAM roles.
 - No application secrets or Cloud SQL mounts.
-- Direct VPC egress set to `ALL_TRAFFIC`, the candidate network tag and the
-  matching deny-all outbound firewall rule; test blocked outbound access using
-  synthetic data in the non-production deployment.
+- No Direct VPC attachment on the OpenCode worker; test provider connectivity
+  with the credential-redacted preflight diagnostics in non-production.
 - Authenticated invocation only, with the API service account allowed to invoke.
 - One request per instance and container termination after execution; test
   response delivery and a subsequent request against synthetic inputs.
 
 The smoke check verifies API wiring and rejection of anonymous worker requests;
-it does not prove outbound isolation or one-shot container behavior. Those live
+it does not prove provider connectivity or one-shot container behavior. Those live
 checks must still be completed before real data is processed. The worker has
 `min_instance_count = 0`, so it has no idle Cloud Run instance cost.
 
