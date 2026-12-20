@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import uuid
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -46,11 +47,12 @@ POSTGRES_AVAILABLE = _postgres_available()
 
 
 @pytest.fixture
-def client() -> TestClient:
-    """Return a FastAPI TestClient."""
+def client() -> Iterator[TestClient]:
+    """Run normal application startup, including local review-user provisioning."""
     from app import app
 
-    return TestClient(app)
+    with TestClient(app) as test_client:
+        yield test_client
 
 
 @pytest.fixture
