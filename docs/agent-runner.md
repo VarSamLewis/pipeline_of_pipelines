@@ -80,9 +80,11 @@ invoker permissions, not merely an HTTPS listener.
 - Update the existing service's image and entrypoint to `agent_worker:app`, with no
   project IAM roles, application secrets, database mounts, or host-directory mounts.
   Terraform reuses the existing resource; it does not add a verification service.
-  Existing firewall rules and VPC attachment are unchanged by this integration.
-  Provider reachability must be checked against the deployed service; routing
-  configuration alone does not establish whether an endpoint is reachable.
+  The worker has no VPC attachment: it uses Cloud Run's default internet egress
+  for provider calls. The legacy VPC firewall resource is retained but does not
+  apply to this unattached worker. Application networking is unchanged. Verify
+  provider access after deployment; do not rely on a manual `--clear-network`
+  override that Terraform would restore on the next deployment.
 - Enforce request concurrency **one** and replace/restart containers after every
   request, including preflight. The worker refuses reuse and exits after replying.
   Preflight and generation need fresh instances, not a persistent Uvicorn process

@@ -38,10 +38,9 @@ resource "google_service_account" "candidate_worker" {
   display_name = "${local.name} unprivileged candidate worker"
 }
 
-# Candidate scripts must not reach provider or user-controlled exfiltration
-# endpoints. The worker has no project IAM roles and receives no Cloud SQL
-# mount or application secrets. Cloud metadata is protected by the unprivileged
-# service account rather than the VPC egress rule.
+# Retained legacy firewall resource. The OpenCode worker no longer attaches to
+# this VPC or carries its candidate tag; it uses Cloud Run internet egress for
+# provider calls. The worker still has no project IAM roles or application secrets.
 resource "google_compute_firewall" "candidate_deny_egress" {
   name      = "${local.name}-candidate-deny-egress"
   network   = google_compute_network.main.name
@@ -70,15 +69,6 @@ resource "google_cloud_run_v2_service" "candidate_worker" {
     scaling {
       min_instance_count = 0
       max_instance_count = 2
-    }
-
-    vpc_access {
-      egress = "ALL_TRAFFIC"
-      network_interfaces {
-        network    = google_compute_network.main.id
-        subnetwork = google_compute_subnetwork.serverless.id
-        tags       = ["${local.name}-candidate"]
-      }
     }
 
     containers {
