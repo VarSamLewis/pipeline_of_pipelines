@@ -821,11 +821,6 @@ def results_review_page(
             "csv_files": review["csv_files"],
             "run": review["run"],
             "validation_results": review["validation_results"],
-            "agent_report": (
-                review["agent_report"].decode("utf-8", errors="replace")
-                if review["agent_report"] is not None
-                else None
-            ),
         },
     )
 

@@ -45,6 +45,7 @@ from file_ops import (
     ObjectStore,
     detect_file_type,
 )
+from google.api_core.exceptions import NotFound
 from mapping import propose_mapping_spec, validate_mapping_expression_dtypes
 from mapping_specs import load_mapping_spec, load_target_schema_from_spec
 from models import (
@@ -1065,7 +1066,7 @@ def get_result_review(run_id: uuid.UUID) -> dict[str, Any]:
             return None
         try:
             return store.read_artifact(spec_id, filename)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotFound):
             return None
 
     return {
@@ -1075,5 +1076,4 @@ def get_result_review(run_id: uuid.UUID) -> dict[str, Any]:
         "results_csv": read_optional(results_name),
         "pipeline_py": read_optional(pipeline_name),
         "mapping_json": read_optional(mapping_name),
-        "agent_report": read_optional("report.md"),
     }
