@@ -26,7 +26,7 @@ from agent_runner import (
     AgentRequest,
     AgentResult,
 )
-from fastapi import FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from pipeline_diagnostics import log_failure, safe_error_text
 from sandbox_worker import (
@@ -318,14 +318,14 @@ def preflight(provider: AgentProvider) -> JSONResponse:
 
 
 @app.post("/run")
-def run(request: AgentRequest) -> JSONResponse:
+def run(request: AgentRequest, background_tasks: BackgroundTasks) -> AgentResult:
     _claim()
+    background_tasks.add_task(_exit_worker)
     try:
-        result = _execute(request)
+        return _execute(request)
     except Exception:
-        result = AgentResult(
+        return AgentResult(
             attempt_id=request.attempt_id,
             status="failed",
             error="Agent worker failed; no candidate accepted",
         )
-    return JSONResponse(result.model_dump(), background=BackgroundTask(_exit_worker))
