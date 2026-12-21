@@ -203,8 +203,8 @@ class AgentRunner:
                 httpx.ConnectTimeout,
                 AgentNotStartedError,
             ) as exc:
-                # A preflight instance exits after replying. Only retry known
-                # pre-dispatch failures while a fresh instance is being started.
+                # Only retry known pre-dispatch failures, including a retiring
+                # instance that already handled a candidate run.
                 if dispatch == 2:
                     raise AgentNotStartedError(
                         "Agent worker did not start the run; no attempt was consumed",

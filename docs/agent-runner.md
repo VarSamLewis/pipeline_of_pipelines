@@ -68,8 +68,11 @@ in the child environment. No interactive `/connect` or host auth-directory mount
 is required. Registration does not guarantee upstream access or interoperability.
 
 Before reserving a candidate, the same worker service makes a short **paid**
-model preflight. Failed setup returns HTTP 503 without consuming an attempt. The
-adapter retries only connection setup or explicit HTTP 409 rejection while a fresh
+model preflight. Failed setup returns HTTP 503 without consuming an attempt.
+Preflight releases the worker's request lock without shutting it down, so the
+instance remains available for generation. Each preflight has its own temporary
+workspace and CLI process; it does not share an OpenCode session with generation.
+The adapter retries only connection setup or explicit HTTP 409 rejection while a fresh
 instance starts. It does not retry ambiguous dispatched requests or model work.
 
 For local development only, `AUTH_BYPASS_LOCAL=true` permits worker URLs at
@@ -87,10 +90,9 @@ invoker permissions, not merely an HTTPS listener.
   apply to this unattached worker. Application networking is unchanged. Verify
   provider access after deployment; do not rely on a manual `--clear-network`
   override that Terraform would restore on the next deployment.
-- Enforce request concurrency **one** and replace/restart containers after every
-  request, including preflight. The worker refuses reuse and exits after replying.
-  Preflight and generation need fresh instances, not a persistent Uvicorn process
-  handling multiple requests. Account for restart/cold-start latency.
+- Enforce request concurrency **one** and replace/restart containers after each
+  candidate run, not after preflight. Once a candidate run starts, the worker
+  refuses reuse and exits after replying. Account for restart/cold-start latency.
 - Grant invoker access only to the application service account. Limit egress to
   approved providers where supported; block access to production/internal systems
   and metadata credentials with useful permissions.

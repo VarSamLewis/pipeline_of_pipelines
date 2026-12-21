@@ -36,7 +36,6 @@ from sandbox_worker import (
     MAX_TOTAL_SOURCE_BYTES,
     _exit_worker,
 )
-from starlette.background import BackgroundTask
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 _busy = threading.Lock()
@@ -307,12 +306,14 @@ def preflight(provider: AgentProvider) -> JSONResponse:
                 error += f": {stderr.strip()}"
         elif isinstance(exc, subprocess.TimeoutExpired):
             error += f": CLI startup exceeded {exc.timeout} seconds"
+    finally:
+        # Preflight is not a candidate run. Leave the instance available for /run.
+        _busy.release()
     if error:
         error = safe_error_text(error, provider.api_key.get_secret_value(), limit=2000)
         log_failure("agent_preflight_failed", diagnostic=error)
     return JSONResponse(
         {"ready": ready, "metadata": metadata, "error": error},
-        background=BackgroundTask(_exit_worker),
     )
 
 
