@@ -81,6 +81,70 @@ def test_worker_collects_real_files_and_observed_usage(fake_cli: Path) -> None:
     assert "[REDACTED]" in result.diagnostics["report.md"]
 
 
+def test_pinned_cli_text_only_completion_is_successful(
+    fake_cli: Path, tmp_path: Path
+) -> None:
+    # Real OpenCode 2.1.4 stdout captured against an offline mock provider:
+    # successful requests can emit a completed text part without step_finish.
+    event = {
+        "type": "text",
+        "timestamp": 1797859542703,
+        "sessionID": "offline-session",
+        "part": {
+            "id": "offline-part",
+            "sessionID": "offline-session",
+            "messageID": "offline-message",
+            "type": "text",
+            "text": "OK",
+            "time": {"start": 1797859542682, "end": 1797859542703},
+        },
+    }
+    fake_cli.write_text(
+        f"#!{sys.executable}\nimport sys\n"
+        "if '--version' in sys.argv: print('opencode v2.1.4')\n"
+        f"else: print({json.dumps(event)!r})\n"
+    )
+    root = tmp_path / "run"
+    root.mkdir()
+    status, _, metadata = _run_opencode(root, _provider(), "Reply OK", 30)
+    assert status == "completed"
+    assert metadata["return_code"] == 0
+    assert metadata["session_id"] == "offline-session"
+    assert metadata["model_steps"] == 0  # Unobserved steps/usage aren't invented.
+    assert "usage_records" not in metadata
+
+
+@pytest.mark.parametrize(
+    "ending", ["empty", "unfinished_text", "tool_use", "error", "malformed"]
+)
+def test_zero_exit_without_completed_response_is_not_success(
+    fake_cli: Path, tmp_path: Path, ending: str
+) -> None:
+    text = {"type": "text", "part": {"text": "Working", "time": {"start": 1, "end": 2}}}
+    events = {
+        "empty": [],
+        "unfinished_text": [
+            {"type": "text", "part": {"text": "Working", "time": {"start": 1}}}
+        ],
+        "tool_use": [text, {"type": "tool_use"}],
+        "error": [text, {"type": "error", "error": {"message": "rejected"}}],
+        "malformed": [text, "invalid JSON"],
+    }[ending]
+    stdout = "\n".join(
+        json.dumps(event) if isinstance(event, dict) else event for event in events
+    )
+    fake_cli.write_text(
+        f"#!{sys.executable}\nimport sys\n"
+        "if '--version' in sys.argv: print('opencode v2.1.4')\n"
+        f"else: print({stdout!r})\n"
+    )
+    root = tmp_path / "run"
+    root.mkdir()
+    status, _, metadata = _run_opencode(root, _provider(), "test", 30)
+    assert status == "failed"
+    assert metadata["return_code"] == 0
+
+
 def test_collector_does_not_verify_output_against_schema(fake_cli: Path) -> None:
     fake_cli.write_text(
         fake_cli.read_text().replace("outputs/records.csv", "outputs/other_table.csv")
