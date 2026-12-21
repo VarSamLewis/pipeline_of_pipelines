@@ -175,6 +175,20 @@ def _run_opencode(
             metadata["session_id"] = event["sessionID"]
         if event.get("type") == "error":
             status = "failed"
+        if event.get("type") in {"step_start", "tool_use"}:
+            terminal = False
+        if event.get("type") == "text":
+            # The pinned 2.1.4 CLI can emit only a completed text part, with no
+            # step_finish event. Reproduced using the actual CLI and mock SSE.
+            part = event.get("part", {})
+            if isinstance(part, dict):
+                timing = part.get("time", {})
+                terminal = bool(
+                    isinstance(part.get("text"), str)
+                    and part["text"].strip()
+                    and isinstance(timing, dict)
+                    and timing.get("end") is not None
+                )
         if event.get("type") == "step_finish":
             metadata["model_steps"] += 1
             part = event.get("part", {})
