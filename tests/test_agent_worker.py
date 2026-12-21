@@ -219,7 +219,7 @@ def test_timeout_stops_cli_before_returning(fake_cli: Path, tmp_path: Path) -> N
     assert metadata["return_code"] < 0
 
 
-def test_one_shot_preflight_exits_and_refuses_reuse(
+def test_preflight_then_run_exits_only_after_returning_artifacts(
     fake_cli: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import agent_worker
@@ -234,8 +234,36 @@ def test_one_shot_preflight_exits_and_refuses_reuse(
         result = client.post("/preflight", json=payload).json()
         assert result["ready"] is True
         assert result["metadata"]["model_steps"] == 2
+        assert exited == []
+        request = _request()
+        run_payload = json.loads(request.model_dump_json())
+        run_payload["provider"]["api_key"] = "private-provider-key"
+        response = client.post("/run", json=run_payload)
+        assert response.status_code == 200
+        result = response.json()
+        assert result["status"] == "completed"
+        assert result["attempt_id"] == str(request.attempt_id)
+        assert result["script"]
+        assert base64.b64decode(result["outputs"]["records.csv"]) == b"record_id\n1\n"
         assert exited == [True]
+        assert client.post("/run", json=run_payload).status_code == 409
         assert client.post("/preflight", json=payload).status_code == 409
+
+
+def test_preflight_refuses_overlap_without_releasing_another_requests_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import agent_worker
+
+    lock = threading.Lock()
+    lock.acquire()
+    monkeypatch.setenv("AGENT_WORKER", "true")
+    monkeypatch.setattr(agent_worker, "_busy", lock)
+    payload = json.loads(_provider().model_dump_json())
+    payload["api_key"] = "private-provider-key"
+    with TestClient(agent_worker.app) as client:
+        assert client.post("/preflight", json=payload).status_code == 409
+        assert lock.locked()
 
 
 @pytest.mark.parametrize("execution_fails", [False, True])
@@ -335,6 +363,7 @@ def test_preflight_failure_is_logged_and_returned_with_redacted_diagnostics(
     assert secret not in caplog.text
     assert "agent_preflight_failed" in caplog.text
     assert "[REDACTED]" in result["error"]
+    assert not agent_worker._busy.locked()
 
 
 @pytest.mark.parametrize("failure", ["startup_error", "startup_timeout"])
@@ -362,6 +391,7 @@ def test_preflight_setup_failure_preserves_safe_cli_diagnostics(
         result = client.post("/preflight", json=payload).json()
     assert result["ready"] is False
     assert "private-provider-key" not in result["error"]
+    assert not agent_worker._busy.locked()
     assert (
         "Cannot initialize CLI" in result["error"]
         if failure == "startup_error"
