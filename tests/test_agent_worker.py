@@ -221,6 +221,36 @@ def test_one_shot_preflight_exits_and_refuses_reuse(
         assert client.post("/preflight", json=payload).status_code == 409
 
 
+@pytest.mark.parametrize("execution_fails", [False, True])
+def test_run_route_serializes_uuid_and_exits_on_success_or_failure(
+    fake_cli: Path, monkeypatch: pytest.MonkeyPatch, execution_fails: bool
+) -> None:
+    import agent_worker
+
+    exited = []
+    monkeypatch.setenv("AGENT_WORKER", "true")
+    monkeypatch.setattr(agent_worker, "_busy", threading.Lock())
+    monkeypatch.setattr(agent_worker, "_exit_worker", lambda: exited.append(True))
+    if execution_fails:
+
+        def fail(request: AgentRequest) -> None:
+            raise RuntimeError("private-provider-key must not leak")
+
+        monkeypatch.setattr(agent_worker, "_execute", fail)
+    request = _request()
+    payload = json.loads(request.model_dump_json())
+    payload["provider"]["api_key"] = "private-provider-key"
+    with TestClient(agent_worker.app) as client:
+        response = client.post("/run", json=payload)
+        assert response.status_code == 200
+        result = response.json()
+        assert result["attempt_id"] == str(request.attempt_id)
+        assert result["status"] == ("failed" if execution_fails else "completed")
+        assert "private-provider-key" not in response.text
+        assert exited == [True]
+        assert client.post("/run", json=payload).status_code == 409
+
+
 def test_worker_kills_remaining_child_processes(fake_cli: Path, tmp_path: Path) -> None:
     fake_cli.write_text(
         f"#!{sys.executable}\n"
