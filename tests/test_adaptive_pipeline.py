@@ -943,6 +943,48 @@ def test_agent_one_run_retains_outputs_for_human_review(
     assert len(agent_transport["requests"]) == 1
 
 
+@pytest.mark.parametrize("cloud_storage", [False, True])
+def test_agent_results_page_handles_missing_optional_artifacts_without_report_lookup(
+    client: TestClient,
+    registered_client: dict,
+    client_with_schema: dict,
+    ingested_batch: dict,
+    mock_openai: None,
+    agent_transport: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    cloud_storage: bool,
+) -> None:
+    from dependencies import get_artifact_store
+    from google.api_core.exceptions import NotFound
+    from workflow import get_result_review
+
+    spec_id = _approved_spec(
+        client, registered_client, client_with_schema, ingested_batch
+    )
+    execution = client.post(f"/mapping-specs/{spec_id}/execute")
+    assert execution.status_code == 200, execution.text
+    run_id = uuid.UUID(execution.json()["execution_run_id"])
+    store = get_artifact_store()
+    original_read = store.read_artifact
+    reads = []
+
+    def read_artifact(spec_id: uuid.UUID, filename: str) -> bytes:
+        reads.append(filename)
+        if filename.endswith(".py"):
+            error = NotFound if cloud_storage else FileNotFoundError
+            raise error("Optional Python artifact not found")
+        return original_read(spec_id, filename)
+
+    monkeypatch.setattr(store, "read_artifact", read_artifact)
+    review = get_result_review(run_id)
+    assert review["pipeline_py"] is None
+    assert review["results_csv"]
+    page = client.get(f"/results/{run_id}")
+    assert page.status_code == 200, page.text
+    assert "Agent report" not in page.text
+    assert "report.md" not in reads
+
+
 def test_agent_failed_preflight_consumes_no_attempt(
     client: TestClient,
     registered_client: dict,
