@@ -36,8 +36,8 @@ config = json.loads(Path('opencode.json').read_text())
 assert config['providers']['openai']['models']['test-model']['modelID'] == 'test-model'
 if Path('sources').exists():
     Path('pipeline.py').write_text('print("pipeline")\\n')
-    Path('report.md').write_text('Diagnostics: ' + os.environ['OPENAI_API_KEY'])
     Path('outputs/records.csv').write_text('record_id\\n1\\n')
+    print(json.dumps({'type':'text', 'part':{'text':os.environ['OPENAI_API_KEY']}}))
 print(json.dumps({'type':'step_finish', 'sessionID':'test-session',
     'part':{'reason':'tool-calls', 'tokens':{'input':10, 'output':5}}}))
 print(json.dumps({'type':'step_finish', 'sessionID':'test-session',
@@ -78,7 +78,8 @@ def test_worker_collects_real_files_and_observed_usage(fake_cli: Path) -> None:
     assert result.metadata["session_id"] == "test-session"
     assert "cost" not in result.metadata["usage_records"][0]
     assert "private-provider-key" not in result.model_dump_json()
-    assert "[REDACTED]" in result.diagnostics["report.md"]
+    assert "report.md" not in result.diagnostics
+    assert "[REDACTED]" in result.diagnostics["events.jsonl"]
 
 
 def test_pinned_cli_text_only_completion_is_successful(
@@ -152,6 +153,22 @@ def test_collector_does_not_verify_output_against_schema(fake_cli: Path) -> None
     result = _execute(_request())
     assert result.status == "completed"
     assert "other_table.csv" in result.outputs
+
+
+def test_worker_returns_missing_values_without_a_report(fake_cli: Path) -> None:
+    fake_cli.write_text(
+        fake_cli.read_text().replace("record_id\\n1\\n", "record_id,weight\\n1,\\n")
+    )
+    request = _request()
+    request.mapping["target_schema_json"]["tables"][0]["columns"] = [
+        {"name": "record_id", "required": True},
+        {"name": "weight", "required": True},
+    ]
+    result = _execute(request)
+    assert result.status == "completed"
+    assert result.script
+    assert base64.b64decode(result.outputs["records.csv"]) == b"record_id,weight\n1,\n"
+    assert "report.md" not in result.diagnostics
 
 
 @pytest.mark.parametrize("name", ["../escape.csv", "bare.csv", "a/../../escape.csv"])

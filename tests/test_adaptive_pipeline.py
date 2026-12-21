@@ -876,11 +876,6 @@ def agent_transport(monkeypatch: pytest.MonkeyPatch) -> dict:
                 status="completed",
                 script=script,
                 outputs=executed.outputs,
-                diagnostics={
-                    "report.md": state.get(
-                        "report", "Agent assertions are not acceptance"
-                    )
-                },
                 metadata={"session_id": "fixture-session", "model_steps": 4},
             )
 
@@ -930,12 +925,14 @@ def test_agent_one_run_retains_outputs_for_human_review(
     assert candidates[0]["result"]["agent"]["session_id"] == "fixture-session"
     review = client.get(f"/results/{response.json()['execution_run_id']}")
     assert review.status_code == 200
-    assert "Agent assertions are not acceptance" in review.text
     assert "Alice" in client.get(f"/output-folders/{spec_id}/results.csv").text
     from dependencies import get_artifact_store
 
-    assert get_artifact_store().read_artifact(
-        uuid.UUID(candidates[0]["id"]), "report.md"
+    assert (
+        get_artifact_store()
+        .read_artifact(uuid.UUID(candidates[0]["id"]), "pipeline.py")
+        .decode()
+        == agent_transport["script"]
     )
     accepted = client.post(
         f"/execution-runs/{response.json()['execution_run_id']}/approve"
@@ -944,26 +941,6 @@ def test_agent_one_run_retains_outputs_for_human_review(
     assert accepted.json()["review_status"] == "approved"
     assert accepted.json()["reviewed_by_user_id"]
     assert len(agent_transport["requests"]) == 1
-
-
-def test_agent_report_is_escaped_for_human_review(
-    client: TestClient,
-    registered_client: dict,
-    client_with_schema: dict,
-    ingested_batch: dict,
-    mock_openai: None,
-    agent_transport: dict,
-) -> None:
-    spec_id = _approved_spec(
-        client, registered_client, client_with_schema, ingested_batch
-    )
-    agent_transport["report"] = "<script>alert('untrusted report')</script>"
-    response = client.post(f"/mapping-specs/{spec_id}/execute")
-    assert response.status_code == 200
-    page = client.get(f"/results/{response.json()['execution_run_id']}")
-    assert "&lt;script&gt;" in page.text
-    assert "<script>alert('untrusted report')</script>" not in page.text
-    assert response.json()["review_status"] == "pending"
 
 
 def test_agent_failed_preflight_consumes_no_attempt(
