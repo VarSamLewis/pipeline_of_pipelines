@@ -21,8 +21,10 @@ path never silently falls back. No cloud deployment was performed in these chang
    database/storage mounts, Docker socket, or other tenants' files.
 
 There is no verification service or automatic rerun. OpenCode runs and tests its
-own script. The application retains the script, outputs and report for a human to
+own script. The application retains the Python file and CSV outputs for a human to
 inspect and accept or reject through the existing result-review UI.
+Missing values, including required fields, do not block output generation or
+human review. The agent must not add data-quality acceptance gates or write reports.
 
 OpenCode may send source values to the provider, and can read its injected key.
 Use appropriate provider data terms, key scope and account budgets. Diagnostic
@@ -113,20 +115,21 @@ image push or service update is performed by the implementation tests.
 Candidates retain harness status, observed session ID, OpenCode/model identity,
 step count, raw reported token/cost records, return code and duration when
 available, including successful preflight metadata for reserved attempts. Unknown
-cost is not zero. Bounded `events.jsonl`, `runner.log` and
-`report.md` artifacts are retained with known provider credentials redacted.
+cost is not zero. Bounded `events.jsonl` and `runner.log` artifacts are retained
+with known provider credentials redacted. No agent-authored report is required
+or collected.
 Reported cost is not an invoice: a zero may reflect absent catalog prices for a
 custom model rather than free inference. Check provider billing independently.
 
-The collector rejects symlinks, unsafe names, oversized files, missing CSV/script/
-report artifacts, and failed/incomplete CLI streams. These are artifact
+The collector rejects symlinks, unsafe names, oversized files, missing CSV/script
+artifacts, and failed/incomplete CLI streams. These are artifact
 transport checks, not verification of business correctness. The API does not rerun
 the script, compare outputs, or gate results on schema/data-quality tests. Existing
 artifact hashes remain for integrity and reproducibility, not semantic approval.
 
 A completed candidate is `ready`, not "passed validation." Its artifacts are
-retained as an execution with result review `pending`. The review page shows the
-agent's report alongside code and CSVs. Only a person's accept/reject action changes
+retained as an execution with result review `pending`. The app exposes code and
+CSVs. Only a person's accept/reject action changes
 the result-review decision; agent assertions do not approve results.
 
 A lost/malformed run response leaves its candidate `running` until the 900-second
@@ -138,6 +141,6 @@ without an outer repair loop.
 ## General acceptance
 
 Verification is human in the loop. Review the output against the job's approved
-mapping, target schema and business requirements. The agent's tests and report help
-that review but are not an automated acceptance gate. Example datasets exercise
+mapping, target schema and business requirements. Successful execution is not
+approval of result correctness or data quality. Example datasets exercise
 the general harness; they do not define production validation rules.

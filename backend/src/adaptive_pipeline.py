@@ -588,7 +588,7 @@ def _prepare_agent_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
                 timeout_seconds=settings.agent_timeout_seconds,
             )
         )
-        # Persist useful failures too. Never trust the agent's report as acceptance.
+        # Persist useful failures too. Only a human can accept the results.
         candidate.result = {
             "generator": "opencode",
             "agent_status": result.status,
@@ -614,8 +614,6 @@ def _prepare_agent_candidate(spec_id: uuid.UUID) -> PipelineCandidate:
             raise TimeoutError("OpenCode exceeded the configured run deadline")
         if result.status != "completed":
             raise ValueError(result.error or f"Agent run {result.status}")
-        if "report.md" not in result.diagnostics:
-            raise ValueError("Agent did not produce the required report")
         # Artifact integrity/size checks are not correctness verification. The
         # harness owns execution/testing; the existing result-review flow is human.
         script_from_proposal({"script": result.script})
@@ -754,7 +752,6 @@ def _publish_candidate(candidate_id: uuid.UUID, reviewer: str) -> uuid.UUID:
                 verified_outputs[name] = data
             plan = row.plan
             script = row.script
-            is_agent = row.result.get("generator") == "opencode"
             output_names = list(row.result["outputs"])
             spec = get_mapping_spec(session, spec_id)
             client = session.get(Client, spec.client_id) if spec else None
@@ -793,10 +790,6 @@ def _publish_candidate(candidate_id: uuid.UUID, reviewer: str) -> uuid.UUID:
         )
         store.write_artifact(spec_id, filenames["pipeline"], script.encode())
         store.write_artifact(spec_id, filenames["mapping"], json.dumps(plan).encode())
-        if is_agent:
-            store.write_artifact(
-                spec_id, "report.md", store.read_artifact(candidate_id, "report.md")
-            )
         frames: dict[str, pl.DataFrame] = {}
         for name, data in verified_outputs.items():
             store.write_artifact(spec_id, name, data)

@@ -48,15 +48,17 @@ The runtime_source_manifest gives exact UUID-prefixed filenames in sources/.
 Inspect the actual files, workbook layouts, supporting evidence and target schema.
 Expressions are suggestions; implement the approved transformation intent.
 Use normal shell and filesystem tools to write, run, inspect and repair your code.
-Run the script on sources/ and write outputs/<target_table>.csv, exactly the schema
-columns in order. Write report.md describing commands, failures, repairs and checks.
-Do not edit inputs, mapping or schema, fabricate data, weaken validation, or invent
-row exclusion rules. Missing required values must fail, not be dropped to pass.
-When requirements cannot be satisfied, retain the script and explain the failure.
-Your tests and report are diagnostics for the human reviewer, not approval.
-Do not publish anything. The application retains your script, outputs and report
-for a person to inspect and accept or reject. It does not rerun or automatically
-verify your pipeline. Make the final script reusable and document its dependencies.
+Run the script on sources/ and write outputs/<target_table>.csv with the target
+schema columns in order. Preserve missing values in the results, including values
+in required columns. Do not add schema or data-quality checks that reject results
+or prevent CSV generation. Do not fabricate values or drop records to hide missing
+data. Do not edit inputs, mapping or schema, or invent row exclusion rules.
+Repair execution errors, but do not claim execution succeeded if it failed.
+When the script runs without error, leave pipeline.py and the resulting CSVs for
+the application to collect and stop. Do not write reports or extra documentation.
+The application exposes your Python file and results for a person to inspect and
+accept or reject. Only that person evaluates result correctness and data quality.
+Make the final script reusable, listing any dependencies in a script comment.
 """
 
 
@@ -239,9 +241,6 @@ def _execute(request: AgentRequest) -> AgentResult:
         )
         try:
             result.script = _read_file(root / "pipeline.py", MAX_SCRIPT_BYTES).decode()
-            result.diagnostics["report.md"] = _read_file(
-                root / "report.md", MAX_DIAGNOSTIC_BYTES
-            ).decode()
             # Reject an agent-controlled symlink for the directory itself too.
             if (root / "outputs").is_symlink():
                 raise ValueError("Output directory must not be a symlink")
@@ -262,7 +261,7 @@ def _execute(request: AgentRequest) -> AgentResult:
             result.error = safe_error_text(
                 str(exc), request.provider.api_key.get_secret_value()
             )
-        # Redact all retained text, including agent-authored script/report/metadata.
+        # Redact all retained text, including agent-authored script and metadata.
         return AgentResult.model_validate_json(
             safe_error_text(
                 result.model_dump_json(),
