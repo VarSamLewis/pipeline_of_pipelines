@@ -171,6 +171,19 @@ function toggleNewClient(select) {
 function clearClientFiles(message) {
   document.getElementById('client-files-panel').innerHTML = `<p class="muted">${message}</p>`;
 }
+function changeStoredFilePage(direction) {
+  const panel = document.getElementById('client-files-panel');
+  const pagination = panel.querySelector('[data-file-page]');
+  const files = Array.from(panel.querySelectorAll('[data-stored-file]'));
+  if (!pagination || !files.length) return;
+  const lastPage = Math.ceil(files.length / 10) - 1;
+  const page = Math.max(0, Math.min(lastPage, Number(pagination.dataset.filePage) + direction));
+  pagination.dataset.filePage = page;
+  files.forEach((file, index) => { file.hidden = index < page * 10 || index >= (page + 1) * 10; });
+  pagination.querySelector('[data-file-range]').textContent = `${page * 10 + 1}–${Math.min((page + 1) * 10, files.length)} of ${files.length} files`;
+  pagination.querySelector('[data-file-previous]').disabled = page === 0;
+  pagination.querySelector('[data-file-next]').disabled = page === lastPage;
+}
 async function loadClientFiles(clientId, selectedRawFileId = null) {
   const panel = document.getElementById('client-files-panel');
   panel.innerHTML = '<p class="muted">Loading stored files...</p>';
@@ -182,6 +195,11 @@ async function loadClientFiles(clientId, selectedRawFileId = null) {
     });
   }
   panel.querySelectorAll('input[name="stored_raw_file_ids"]').forEach(input => input.addEventListener('change', updateMappingSummary));
+  if (response.ok && selectedRawFileId) {
+    const files = Array.from(panel.querySelectorAll('[data-stored-file] input'));
+    const selectedIndex = files.findIndex(input => input.value === selectedRawFileId);
+    if (selectedIndex >= 0) changeStoredFilePage(Math.floor(selectedIndex / 10));
+  }
   updateMappingSummary();
 }
 function filterClients() {

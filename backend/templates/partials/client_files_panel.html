@@ -4,7 +4,6 @@
       <h2>{{ library.client.name }}</h2>
       <p class="muted">Client file summary</p>
     </div>
-    <a class="btn btn-sm" href="/clients/{{ library.client.id }}/files">View all files</a>
   </div>
 
   <div class="client-file-summary">
@@ -20,17 +19,19 @@
 
   <p class="muted">Select one or more files below to include them in the mapping.</p>
   {% if library.source_files %}
-  {% if library.source_files | length > 10 %}
-  <p class="muted">Showing the 10 most recent files of {{ library.source_files | length }} stored source files. Use “View all files” to see the full list.</p>
-  {% endif %}
   <ul class="client-file-list">
-    {% for file in library.source_files[:10] %}
-    <li>
+    {% for file in library.source_files %}
+    <li data-stored-file{% if loop.index > 10 %} hidden{% endif %}>
       <label><input type="checkbox" name="stored_raw_file_ids" value="{{ file.id }}"> <strong>{{ file.name }}</strong></label>
        <span class="muted">{{ file.uploaded_at }} · {{ file.mime_type }} · {{ file.size_bytes }} bytes · {{ file.status }}</span>
     </li>
     {% endfor %}
   </ul>
+  <nav aria-label="Stored file pages" data-file-page="0">
+    <button type="button" class="btn btn-sm" data-file-previous aria-label="Previous 10 files" onclick="changeStoredFilePage(-1)" disabled>&lsaquo;</button>
+    <span class="muted" data-file-range aria-live="polite">1–{{ [10, library.source_files | length] | min }} of {{ library.source_files | length }} files</span>
+    <button type="button" class="btn btn-sm" data-file-next aria-label="Next 10 files" onclick="changeStoredFilePage(1)"{% if library.source_files | length <= 10 %} disabled{% endif %}>&rsaquo;</button>
+  </nav>
   {% else %}
   <p class="muted">No source files have been uploaded for this client.</p>
   {% endif %}
