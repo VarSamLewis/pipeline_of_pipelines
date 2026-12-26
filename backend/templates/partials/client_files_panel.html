@@ -20,8 +20,11 @@
 
   <p class="muted">Select one or more files below to include them in the mapping.</p>
   {% if library.source_files %}
+  {% if library.source_files | length > 10 %}
+  <p class="muted">Showing the 10 most recent files of {{ library.source_files | length }} stored source files. Use “View all files” to see the full list.</p>
+  {% endif %}
   <ul class="client-file-list">
-    {% for file in library.source_files %}
+    {% for file in library.source_files[:10] %}
     <li>
       <label><input type="checkbox" name="stored_raw_file_ids" value="{{ file.id }}"> <strong>{{ file.name }}</strong></label>
        <span class="muted">{{ file.uploaded_at }} · {{ file.mime_type }} · {{ file.size_bytes }} bytes · {{ file.status }}</span>
